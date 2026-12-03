@@ -37,6 +37,7 @@ import type { TopupRecord } from '../types'
 // ============================================================================
 
 interface UseBillingHistoryOptions {
+  refreshVersion?: number
   /** Initial page number */
   initialPage?: number
   /** Initial page size */
@@ -44,7 +45,7 @@ interface UseBillingHistoryOptions {
 }
 
 export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
-  const { initialPage = 1, initialPageSize = 10 } = options
+  const { initialPage = 1, initialPageSize = 10, refreshVersion = 0 } = options
   const isAdmin = useIsAdmin()
 
   const [records, setRecords] = useState<TopupRecord[]>([])
@@ -151,7 +152,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     if (keyword !== debouncedKeyword) return
 
     fetchBillingHistory()
-  }, [debouncedKeyword, fetchBillingHistory, keyword])
+  }, [debouncedKeyword, fetchBillingHistory, keyword, refreshVersion])
 
   return {
     records,

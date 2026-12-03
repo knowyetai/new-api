@@ -46,6 +46,9 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
     variant: 'danger',
     label: 'Expired',
   },
+  create_unknown: { variant: 'warning', label: 'Confirming payment' },
+  failed: { variant: 'danger', label: 'Failed' },
+  cancelled: { variant: 'neutral', label: 'Cancelled' },
 }
 
 /**

@@ -125,3 +125,63 @@ it.each([
     expect(screen.getByPlaceholderText('Minimum 1')).toBeVisible()
   }
 )
+
+it('shows LianLian cents as CNY and refreshes order history after payment', async () => {
+  const request = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 1,
+            status: 'create_unknown',
+            amount: 1000,
+            amount_unit: 'CNY_CENT',
+            money: 9,
+            payment_provider: 'lianlian',
+            trade_no: 'cny-order',
+            payment_method: 'alipay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('cny-order')
+  expect(screen.getByText('¥10')).toBeVisible()
+  expect(screen.getByText('¥9')).toBeVisible()
+  expect(screen.getByText('支付确认中')).toBeVisible()
+  request.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 1,
+            status: 'success',
+            amount: 1000,
+            amount_unit: 'CNY_CENT',
+            money: 9,
+            payment_provider: 'lianlian',
+            trade_no: 'cny-order',
+            payment_method: 'alipay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open refreshVersion={1} onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  expect(await screen.findByText('成功')).toBeVisible()
+})

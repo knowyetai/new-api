@@ -74,6 +74,7 @@ export function Wallet(props: WalletProps) {
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
+  const [billingVersion, setBillingVersion] = useState(0)
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -125,6 +126,11 @@ export function Wallet(props: WalletProps) {
     }
   }, [])
 
+  const handleLianlianRefresh = useCallback(async () => {
+    setBillingVersion((version) => version + 1)
+    await fetchUser()
+  }, [fetchUser])
+
   useEffect(() => {
     fetchUser()
   }, [fetchUser])
@@ -139,7 +145,14 @@ export function Wallet(props: WalletProps) {
   // Initialize topup amount when topup info is loaded
   const topupAmountInitializedRef = useRef(false)
   useEffect(() => {
-    if (topupInfo && !topupAmountInitializedRef.current) {
+    if (
+      topupInfo &&
+      !topupAmountInitializedRef.current &&
+      (topupInfo.enable_online_topup ||
+        topupInfo.enable_stripe_topup ||
+        topupInfo.enable_waffo_topup ||
+        topupInfo.enable_waffo_pancake_topup)
+    ) {
       topupAmountInitializedRef.current = true
       const minTopup = getMinTopupAmount(topupInfo)
       setTopupAmount(minTopup)
@@ -299,6 +312,8 @@ export function Wallet(props: WalletProps) {
             >
               <div id='wallet-add-funds' className='scroll-mt-4'>
                 <RechargeFormCard
+                  userId={user?.id}
+                  onLianlianRefresh={handleLianlianRefresh}
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
                   selectedPreset={selectedPreset}
@@ -374,6 +389,7 @@ export function Wallet(props: WalletProps) {
       />
 
       <BillingHistoryDialog
+        refreshVersion={billingVersion}
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
       />

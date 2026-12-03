@@ -1,0 +1,247 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useEffect, useId, useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
+import { useTranslation } from 'react-i18next'
+
+import { IconAlipay } from '@/assets/brand-icons'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatCNYAmount } from '@/lib/currency'
+
+import { useLianlianPayment } from '../hooks/use-lianlian-payment'
+import { quoteLianlianPayment } from '../lianlian-api'
+import {
+  lianlianAmountSchema,
+  maxLianlianAmountCents,
+  parseCnyCents,
+} from '../lib/lianlian-payment'
+import { LianlianPaymentDialog } from './dialogs/lianlian-payment-dialog'
+
+interface Props {
+  userId: number
+  minAmountCents: number
+  onRefresh: () => Promise<void>
+}
+
+export function LianlianRecharge(props: Props) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const inputId = useId()
+  const [selected, setSelected] = useState<number | 'custom'>(1000)
+  const form = useForm({
+    defaultValues: { amount: '' },
+    resolver: zodResolver(lianlianAmountSchema),
+    mode: 'onChange',
+  })
+  const custom = useWatch({ control: form.control, name: 'amount' })
+  const [quote, setQuote] = useState<{
+    requested: number
+    payable: number
+  } | null>(null)
+  const [quoteFailed, setQuoteFailed] = useState(false)
+  const [quoteAttempt, setQuoteAttempt] = useState(0)
+  const { state, payment } = useLianlianPayment(props.userId, props.onRefresh)
+  const amountCents = selected === 'custom' ? parseCnyCents(custom) : selected
+  const minimum = Math.max(1, props.minAmountCents)
+  const valid =
+    amountCents !== null &&
+    amountCents >= minimum &&
+    amountCents <= maxLianlianAmountCents
+  const readyQuote = valid && quote?.requested === amountCents ? quote : null
+
+  useEffect(() => {
+    let current = true
+    const timer = setTimeout(async () => {
+      setQuote(null)
+      setQuoteFailed(false)
+      if (!valid || amountCents === null || state.hasIntent) return
+      try {
+        const payable = await quoteLianlianPayment(amountCents)
+        if (current) setQuote({ requested: amountCents, payable })
+      } catch {
+        if (current) setQuoteFailed(true)
+      }
+    }, 300)
+    return () => {
+      current = false
+      clearTimeout(timer)
+    }
+  }, [amountCents, valid, state.hasIntent, quoteAttempt])
+
+  const messages = {
+    idle: '',
+    creating: t('Creating payment order...'),
+    confirming: t('Waiting for payment confirmation...'),
+    retry: t(
+      'Payment result is not confirmed. Check the original order before paying again.'
+    ),
+    cancelling: t('Cancelling payment...'),
+    cancel_retry: t(
+      'Cancellation is not confirmed. Retry to check the original order.'
+    ),
+    success: t('Payment received'),
+    cancelled: t('Payment cancelled'),
+    expired: t('Payment expired. Please create a new order.'),
+    failed: t('Payment request failed'),
+    storage_error: t(
+      'Payment recovery is unavailable. Enable browser storage and retry.'
+    ),
+  }
+
+  return (
+    <section className='space-y-5' aria-label={t('Alipay top-up')}>
+      <fieldset
+        disabled={state.hasIntent || state.busy}
+        className='min-w-0 space-y-3'
+      >
+        <legend
+          id={`${inputId}-legend`}
+          className='text-muted-foreground mb-3 text-sm'
+        >
+          {t('Amount (CNY)')}
+        </legend>
+        <ToggleGroup
+          aria-labelledby={`${inputId}-legend`}
+          variant='outline'
+          spacing={2}
+          className='max-w-full flex-wrap'
+          disabled={state.hasIntent || state.busy}
+          value={[String(selected)]}
+          onValueChange={(values) => {
+            if (!values.length) return
+            setSelected(values[0] === 'custom' ? 'custom' : Number(values[0]))
+            setQuote(null)
+            setQuoteFailed(false)
+          }}
+        >
+          {[10, 20, 50, 100, 300, 500].map((yuan) => (
+            <ToggleGroupItem
+              key={yuan}
+              value={String(yuan * 100)}
+              className='data-pressed:border-primary data-pressed:bg-primary/5 data-pressed:text-primary min-w-16'
+            >
+              {formatCNYAmount(yuan, locale)}
+            </ToggleGroupItem>
+          ))}
+          <ToggleGroupItem
+            value='custom'
+            className='data-pressed:border-primary data-pressed:bg-primary/5 data-pressed:text-primary'
+          >
+            {t('Custom')}
+          </ToggleGroupItem>
+        </ToggleGroup>
+        {selected === 'custom' && (
+          <div className='space-y-2'>
+            <Label htmlFor={inputId}>{t('Custom amount (CNY)')}</Label>
+            <Input
+              id={inputId}
+              inputMode='decimal'
+              autoFocus
+              {...form.register('amount', {
+                onChange: () => {
+                  setQuote(null)
+                  setQuoteFailed(false)
+                },
+              })}
+              aria-invalid={custom !== '' && !valid}
+              aria-describedby={`${inputId}-hint`}
+            />
+            <p id={`${inputId}-hint`} className='text-muted-foreground text-xs'>
+              {t('Enter {{min}} to {{max}}, with up to two decimal places.', {
+                min: formatCNYAmount(minimum / 100, locale),
+                max: formatCNYAmount(maxLianlianAmountCents / 100, locale),
+              })}
+            </p>
+          </div>
+        )}
+      </fieldset>
+      <div className='space-y-3'>
+        <p className='text-muted-foreground text-sm'>{t('Payment Method')}</p>
+        <Button
+          type='button'
+          variant='outline'
+          aria-pressed='true'
+          disabled={state.hasIntent}
+          className='border-primary bg-primary/5 min-h-16 w-full justify-start gap-3 text-base'
+        >
+          <IconAlipay className='size-8' aria-hidden='true' />
+          {t('Alipay')}
+        </Button>
+      </div>
+      <p aria-live='polite' className='text-sm'>
+        {t('Amount to pay:')}{' '}
+        {readyQuote ? formatCNYAmount(readyQuote.payable / 100, locale) : '—'}
+      </p>
+      {quoteFailed && !state.hasIntent && (
+        <div role='alert' className='flex flex-wrap items-center gap-2 text-sm'>
+          {t('Unable to calculate payment amount. Please retry.')}
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => setQuoteAttempt((value) => value + 1)}
+          >
+            {t('Retry')}
+          </Button>
+        </div>
+      )}
+      <Button
+        type='button'
+        className='w-full'
+        disabled={!readyQuote || state.hasIntent || state.busy}
+        aria-busy={state.busy}
+        onClick={() => {
+          if (readyQuote) void payment.start(readyQuote.requested)
+        }}
+      >
+        {t('Pay now')}
+      </Button>
+      {!state.open && (
+        <p role='status' aria-live='polite' className='text-sm'>
+          {messages[state.message]}
+        </p>
+      )}
+      {state.hasIntent && !state.open && (
+        <Button
+          variant='outline'
+          disabled={state.busy}
+          onClick={() => void payment.retry()}
+        >
+          {t('Retry cancellation')}
+        </Button>
+      )}
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Minimum top-up: {{amount}}. Your balance and order history update after payment.',
+          { amount: formatCNYAmount(minimum / 100, locale) }
+        )}
+      </p>
+      <LianlianPaymentDialog
+        state={state}
+        message={messages[state.message]}
+        onCancel={payment.cancel}
+        onRetry={payment.retry}
+      />
+    </section>
+  )
+}

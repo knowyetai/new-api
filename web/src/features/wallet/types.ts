@@ -120,6 +120,10 @@ export interface WaffoPayMethod {
  * Topup configuration information
  */
 export interface TopupInfo {
+  enable_lianlian_topup?: boolean
+  lianlian_pay_methods?: PaymentMethod[]
+  lianlian_min_topup?: number
+  lianlian_amount_unit?: string
   /** Whether online topup is enabled */
   enable_online_topup: boolean
   /** Whether Stripe topup is enabled */
@@ -247,7 +251,29 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus =
+  | 'success'
+  | 'pending'
+  | 'expired'
+  | 'create_unknown'
+  | 'failed'
+  | 'cancelled'
+
+export interface LianlianPaymentRequest {
+  amount_cents: number
+  payment_method: 'alipay'
+  request_id: string
+}
+
+export interface LianlianOrder {
+  trade_no: string
+  status: TopupStatus
+  can_pay?: boolean
+  qr_code?: string
+  expires_at?: number
+  create_time?: number
+  payable_amount_cents?: number
+}
 
 /**
  * Topup billing record
@@ -259,6 +285,8 @@ export interface TopupRecord {
   user_id: number
   /** Topup amount (quota) */
   amount: number
+  amount_unit?: 'CNY_CENT' | 'USD_CENT' | 'USD' | 'QUOTA'
+  payment_provider?: string
   /** Payment amount (actual money paid) */
   money: number
   /** Trade/order number */

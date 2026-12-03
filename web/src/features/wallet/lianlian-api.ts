@@ -1,0 +1,142 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { api } from '@/lib/api'
+
+import type { LianlianOrder, LianlianPaymentRequest } from './types'
+
+export class LianlianPaymentError extends Error {
+  constructor(public readonly definitive = false) {
+    super('Payment request failed')
+  }
+}
+
+const prefix = '/api/user/lianlian'
+
+// Only these responses establish that no upstream payment can be in flight.
+const rejectedCodes = new Set([
+  'LIANLIAN_ORDER_REJECTED',
+  'LIANLIAN_REQUEST_ID_INVALID',
+  'LIANLIAN_IDEMPOTENCY_KEY_MISMATCH',
+])
+const rejectedReasons = new Set([
+  '支付服务暂时不可用',
+  '充值服务未启用',
+  '参数错误',
+  '支付方式不存在',
+  '缺少充值金额',
+  'amount 与 amount_cents 不一致',
+  '充值金额不能小于 0.01 元',
+  '支付金额过低',
+  '支付金额超出范围',
+])
+
+interface PaymentResponse {
+  message?: string
+  code?: string
+  data?: unknown
+}
+
+function paymentData(response: PaymentResponse): Record<string, unknown> {
+  if (
+    response.message !== 'success' &&
+    response.code !== 'LIANLIAN_CREATE_UNKNOWN'
+  ) {
+    throw new LianlianPaymentError(
+      rejectedCodes.has(response.code || '') ||
+        (typeof response.data === 'string' &&
+          rejectedReasons.has(response.data))
+    )
+  }
+  if (!response.data || typeof response.data !== 'object') {
+    throw new LianlianPaymentError()
+  }
+  return response.data as Record<string, unknown>
+}
+
+function paymentOrder(response: PaymentResponse): LianlianOrder {
+  const data = paymentData(response)
+  if (
+    typeof data.trade_no !== 'string' ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(data.trade_no) ||
+    ![
+      'create_unknown',
+      'pending',
+      'success',
+      'failed',
+      'expired',
+      'cancelled',
+    ].includes(String(data.status))
+  ) {
+    throw new LianlianPaymentError()
+  }
+  return data as unknown as LianlianOrder
+}
+
+export async function quoteLianlianPayment(
+  amountCents: number
+): Promise<number> {
+  const response = await api.post<PaymentResponse>(`${prefix}/amount`, {
+    amount_cents: amountCents,
+    payment_method: 'alipay',
+  })
+  const data = paymentData(response.data)
+  if (
+    data.amount_unit !== 'CNY_CENT' ||
+    typeof data.amount_cents !== 'number' ||
+    !Number.isSafeInteger(data.amount_cents) ||
+    data.amount_cents <= 0
+  ) {
+    throw new LianlianPaymentError()
+  }
+  return data.amount_cents
+}
+
+export async function createLianlianPayment(
+  request: LianlianPaymentRequest
+): Promise<LianlianOrder> {
+  const response = await api.post<PaymentResponse>(`${prefix}/pay`, request)
+  return paymentOrder(response.data)
+}
+
+export async function getLianlianOrder(
+  tradeNo: string
+): Promise<LianlianOrder> {
+  const response = await api.get<PaymentResponse>(
+    `${prefix}/order/${encodeURIComponent(tradeNo)}`
+  )
+  const order = paymentOrder(response.data)
+  if (order.trade_no !== tradeNo) throw new LianlianPaymentError()
+  return order
+}
+
+export async function cancelLianlianOrder(
+  tradeNo: string
+): Promise<LianlianOrder> {
+  const response = await api.post<PaymentResponse>(
+    `${prefix}/order/${encodeURIComponent(tradeNo)}/cancel`,
+    {},
+    // Also allow the cancellation to finish when the document is unloading.
+    { adapter: 'fetch', fetchOptions: { keepalive: true } }
+  )
+  const order = paymentOrder(response.data)
+  if (order.trade_no !== tradeNo || order.status !== 'cancelled') {
+    throw new LianlianPaymentError()
+  }
+  return order
+}
