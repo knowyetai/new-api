@@ -127,6 +127,13 @@ it('aligns the blue Alipay controls with the amount choices and opens a QR order
     fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
   })
   const dialog = screen.getByRole('dialog', { name: 'Scan with Alipay' })
+  expect(within(dialog).getByTitle('Alipay').closest('svg')).toHaveStyle({
+    color: '#1677FF',
+  })
+  expect(within(dialog).getByText('ALIPAY')).toBeVisible()
+  expect(within(dialog).queryByText(order.trade_no)).not.toBeInTheDocument()
+  expect(within(dialog).getAllByRole('button')).toHaveLength(1)
+  expect(within(dialog).getByRole('button', { name: 'Close' })).toBeVisible()
   expect(within(dialog).getByText('¥9')).toBeVisible()
   expect(within(dialog).getByTitle('Payment QR code')).toBeInTheDocument()
   expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/pay', {
@@ -143,7 +150,8 @@ it('accepts custom cents and quotes the exact amount without fetching quota conf
     fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
   })
   const input = screen.getByRole('textbox', { name: 'Custom amount (CNY)' })
-  expect(input).toHaveClass('max-w-xs')
+  expect(input).toHaveClass('w-full')
+  expect(input).not.toHaveClass('max-w-xs')
   expect(input).toHaveFocus()
   await act(async () => {
     fireEvent.change(input, { target: { value: '0.01' } })

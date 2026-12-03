@@ -160,7 +160,7 @@ export function LianlianRecharge(props: Props) {
             <Label htmlFor={inputId}>{t('Custom amount (CNY)')}</Label>
             <Input
               id={inputId}
-              className='h-10 max-w-xs'
+              className='h-10 w-full'
               inputMode='decimal'
               autoFocus
               {...form.register('amount', {

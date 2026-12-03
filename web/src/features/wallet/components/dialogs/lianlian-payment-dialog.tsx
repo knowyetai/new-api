@@ -20,12 +20,13 @@ import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCNYAmount } from '@/lib/currency'
 
+import { PAYMENT_TYPES } from '../../constants'
 import type { LianlianPaymentState } from '../../lib/lianlian-payment'
+import { getPaymentIcon } from '../../lib/ui'
 
 interface Props {
   state: LianlianPaymentState
@@ -60,11 +61,28 @@ export function LianlianPaymentDialog(props: Props) {
       onOpenChange={(open) => {
         if (!open) void props.onCancel()
       }}
-      title={t('Scan with Alipay')}
+      title={
+        <>
+          <span className='sr-only'>{t('Scan with Alipay')}</span>
+          <span aria-hidden='true' className='inline-flex items-center gap-2'>
+            {getPaymentIcon(PAYMENT_TYPES.ALIPAY, 'size-10 shrink-0')}
+            <span className='flex flex-col gap-1 text-left'>
+              <span className='text-xl leading-none font-semibold'>
+                {t('Alipay')}
+              </span>
+              <span className='text-[10px] leading-none font-medium tracking-[0.25em]'>
+                ALIPAY
+              </span>
+            </span>
+          </span>
+        </>
+      }
       description={t(
         'Use Alipay to scan the QR code and complete your payment.'
       )}
       contentClassName='sm:max-w-md'
+      headerClassName='items-center text-center'
+      titleClassName='flex justify-center'
       bodyClassName='flex flex-col items-center gap-4 text-center'
     >
       {canPay && (
@@ -93,12 +111,6 @@ export function LianlianPaymentDialog(props: Props) {
           ? t('QR code expired. Confirming payment status...')
           : props.message}
       </p>
-      {order && (
-        <div className='flex max-w-full items-center gap-2'>
-          <code className='min-w-0 text-xs break-all'>{order.trade_no}</code>
-          <CopyButton value={order.trade_no} tooltip={t('Copy order number')} />
-        </div>
-      )}
     </Dialog>
   )
 }
