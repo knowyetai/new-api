@@ -21,7 +21,6 @@ import { useEffect, useId, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
-import { IconAlipay } from '@/assets/brand-icons'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -29,6 +28,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCNYAmount } from '@/lib/currency'
 
+import { PAYMENT_TYPES } from '../constants'
 import { useLianlianPayment } from '../hooks/use-lianlian-payment'
 import { quoteLianlianPayment } from '../lianlian-api'
 import {
@@ -36,6 +36,7 @@ import {
   maxLianlianAmountCents,
   parseCnyCents,
 } from '../lib/lianlian-payment'
+import { getPaymentIcon } from '../lib/ui'
 import { LianlianPaymentDialog } from './dialogs/lianlian-payment-dialog'
 
 interface Props {
@@ -110,7 +111,7 @@ export function LianlianRecharge(props: Props) {
   }
 
   return (
-    <section className='space-y-5' aria-label={t('Alipay top-up')}>
+    <section className='max-w-2xl space-y-5' aria-label={t('Alipay top-up')}>
       <fieldset
         disabled={state.hasIntent || state.busy}
         className='min-w-0 space-y-3'
@@ -156,6 +157,7 @@ export function LianlianRecharge(props: Props) {
             <Label htmlFor={inputId}>{t('Custom amount (CNY)')}</Label>
             <Input
               id={inputId}
+              className='h-10 max-w-xs'
               inputMode='decimal'
               autoFocus
               {...form.register('amount', {
@@ -183,9 +185,11 @@ export function LianlianRecharge(props: Props) {
           variant='outline'
           aria-pressed='true'
           disabled={state.hasIntent}
-          className='border-primary bg-primary/5 min-h-16 w-full justify-start gap-3 text-base'
+          className='border-primary bg-primary/5 h-16 w-full max-w-60 justify-start gap-3 rounded-xl px-4 text-base'
         >
-          <IconAlipay className='size-8' aria-hidden='true' />
+          <span aria-hidden='true'>
+            {getPaymentIcon(PAYMENT_TYPES.ALIPAY, 'size-8')}
+          </span>
           {t('Alipay')}
         </Button>
       </div>
@@ -207,7 +211,7 @@ export function LianlianRecharge(props: Props) {
       )}
       <Button
         type='button'
-        className='w-full'
+        className='h-10 w-full sm:w-40'
         disabled={!readyQuote || state.hasIntent || state.busy}
         aria-busy={state.busy}
         onClick={() => {
