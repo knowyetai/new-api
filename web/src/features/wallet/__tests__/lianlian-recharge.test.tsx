@@ -365,6 +365,52 @@ it('restores an unresolved creation after navigation and cancels it using the sa
   expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
 })
 
+it('discards malformed recovery data before creating a new order', async () => {
+  sessionStorage.setItem('new-api-lianlian:17', '{broken')
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+})
+
+it('keeps cancellation pending after a network failure and clears it only after confirmation', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+  })
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toContain('USR17ORDER')
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Retry cancellation' }))
+  })
+  expect(screen.getByText('Payment cancelled')).toBeVisible()
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+})
+
+it('changes presets with the keyboard and keeps the choices wrapped on narrow layouts', async () => {
+  mount()
+  const presets = screen.getByRole('group', { name: 'Amount (CNY)' })
+  expect(presets).toHaveClass('flex-wrap')
+  const first = screen.getByRole('button', { name: '¥10' })
+  first.focus()
+  fireEvent.keyDown(first, { key: 'ArrowRight' })
+  const second = screen.getByRole('button', { name: '¥20' })
+  expect(second).toHaveFocus()
+  await act(async () => {
+    fireEvent.click(second)
+  })
+  await tick()
+  expect(second).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByText(/Amount to pay:/)).toHaveTextContent('¥20')
+})
+
 it('updates CNY display for all interface languages and falls back for an invalid locale', async () => {
   mount()
   await tick()

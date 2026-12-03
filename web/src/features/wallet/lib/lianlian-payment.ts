@@ -149,7 +149,12 @@ export class LianlianPayment {
       this.save()
       void this.retry()
     } catch {
-      /* An unavailable store is reported before attempting payment. */
+      // Corrupted recovery data must not permanently prevent a new payment.
+      try {
+        sessionStorage.removeItem(this.storageKey)
+      } catch {
+        /* An unavailable store is reported before attempting payment. */
+      }
     }
   }
 
