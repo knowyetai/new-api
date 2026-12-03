@@ -99,17 +99,24 @@ function mount() {
   return result
 }
 
-it('shows a compact Alipay form in brand blue with the server quote and opens a QR order', async () => {
+it('aligns the blue Alipay controls with the amount choices and opens a QR order', async () => {
   mount()
+  expect(screen.getByRole('region', { name: 'Alipay top-up' })).toHaveClass(
+    'w-full',
+    'max-w-lg'
+  )
   const method = screen.getByRole('button', { name: 'Alipay' })
-  expect(method).toHaveClass('w-full', 'max-w-60', 'h-16')
+  expect(method).toHaveClass('w-full', 'h-16')
+  expect(method).not.toHaveClass('max-w-60')
   expect(within(method).getByTitle('Alipay').closest('svg')).toHaveStyle({
     color: '#1677FF',
   })
   expect(screen.getByRole('button', { name: 'Pay now' })).toHaveClass(
     'w-full',
-    'sm:w-40',
     'h-10'
+  )
+  expect(screen.getByRole('button', { name: 'Pay now' })).not.toHaveClass(
+    'sm:w-40'
   )
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
   await tick()
@@ -408,7 +415,12 @@ it('keeps cancellation pending after a network failure and clears it only after 
 it('changes presets with the keyboard and keeps the choices wrapped on narrow layouts', async () => {
   mount()
   const first = screen.getByRole('button', { name: '¥10' })
-  expect(first.closest('[role="group"]')).toHaveClass('flex-wrap')
+  expect(first.closest('[role="group"]')).toHaveClass('w-full', 'flex-wrap')
+  expect(first).toHaveClass('min-w-16', 'flex-auto')
+  expect(screen.getByRole('button', { name: 'Custom' })).toHaveClass(
+    'min-w-16',
+    'flex-auto'
+  )
   await act(async () => {
     first.focus()
     fireEvent.keyDown(first, { key: 'ArrowRight' })

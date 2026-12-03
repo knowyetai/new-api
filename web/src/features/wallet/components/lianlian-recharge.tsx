@@ -111,7 +111,10 @@ export function LianlianRecharge(props: Props) {
   }
 
   return (
-    <section className='max-w-2xl space-y-5' aria-label={t('Alipay top-up')}>
+    <section
+      className='w-full max-w-lg space-y-5'
+      aria-label={t('Alipay top-up')}
+    >
       <fieldset
         disabled={state.hasIntent || state.busy}
         className='min-w-0 space-y-3'
@@ -126,7 +129,7 @@ export function LianlianRecharge(props: Props) {
           aria-labelledby={`${inputId}-legend`}
           variant='outline'
           spacing={2}
-          className='max-w-full flex-wrap'
+          className='w-full flex-wrap'
           disabled={state.hasIntent || state.busy}
           value={[String(selected)]}
           onValueChange={(values) => {
@@ -140,14 +143,14 @@ export function LianlianRecharge(props: Props) {
             <ToggleGroupItem
               key={yuan}
               value={String(yuan * 100)}
-              className='data-pressed:border-primary data-pressed:bg-primary/5 data-pressed:text-primary min-w-16'
+              className='data-pressed:border-primary data-pressed:bg-primary/5 data-pressed:text-primary min-w-16 flex-auto'
             >
               {formatCNYAmount(yuan, locale)}
             </ToggleGroupItem>
           ))}
           <ToggleGroupItem
             value='custom'
-            className='data-pressed:border-primary data-pressed:bg-primary/5 data-pressed:text-primary'
+            className='data-pressed:border-primary data-pressed:bg-primary/5 data-pressed:text-primary min-w-16 flex-auto'
           >
             {t('Custom')}
           </ToggleGroupItem>
@@ -185,7 +188,7 @@ export function LianlianRecharge(props: Props) {
           variant='outline'
           aria-pressed='true'
           disabled={state.hasIntent}
-          className='border-primary bg-primary/5 h-16 w-full max-w-60 justify-start gap-3 rounded-xl px-4 text-base'
+          className='border-primary bg-primary/5 h-16 w-full justify-start gap-3 rounded-xl px-4 text-base'
         >
           <span aria-hidden='true'>
             {getPaymentIcon(PAYMENT_TYPES.ALIPAY, 'size-8')}
@@ -211,7 +214,7 @@ export function LianlianRecharge(props: Props) {
       )}
       <Button
         type='button'
-        className='h-10 w-full sm:w-40'
+        className='h-10 w-full'
         disabled={!readyQuote || state.hasIntent || state.busy}
         aria-busy={state.busy}
         onClick={() => {
