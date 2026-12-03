@@ -65,7 +65,10 @@ export function LianlianPaymentDialog(props: Props) {
         <>
           <span className='sr-only'>{t('Scan with Alipay')}</span>
           <span aria-hidden='true' className='inline-flex items-center gap-2'>
-            {getPaymentIcon(PAYMENT_TYPES.ALIPAY, 'size-10 shrink-0')}
+            {getPaymentIcon(
+              PAYMENT_TYPES.ALIPAY,
+              'size-10 shrink-0 rounded-md bg-white'
+            )}
             <span className='flex flex-col gap-1 text-left'>
               <span className='text-xl leading-none font-semibold'>
                 {t('Alipay')}

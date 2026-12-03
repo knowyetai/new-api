@@ -130,6 +130,9 @@ it('aligns the blue Alipay controls with the amount choices and opens a QR order
   expect(within(dialog).getByTitle('Alipay').closest('svg')).toHaveStyle({
     color: '#1677FF',
   })
+  expect(within(dialog).getByTitle('Alipay').closest('svg')).toHaveClass(
+    'bg-white'
+  )
   expect(within(dialog).getByText('ALIPAY')).toBeVisible()
   expect(within(dialog).queryByText(order.trade_no)).not.toBeInTheDocument()
   expect(within(dialog).getAllByRole('button')).toHaveLength(1)
