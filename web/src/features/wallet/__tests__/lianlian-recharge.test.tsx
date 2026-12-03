@@ -148,7 +148,7 @@ it.each(['0', '-1', '0.001', '1e2', '100000.01', 'abc'])(
     })
     const input = screen.getByRole('textbox', { name: 'Custom amount (CNY)' })
     await act(async () => {
-      fireEvent.change(input, { target: { value: value } })
+      fireEvent.change(input, { target: { value } })
     })
     await tick()
     expect(input).toHaveAttribute('aria-invalid', 'true')
@@ -396,11 +396,12 @@ it('keeps cancellation pending after a network failure and clears it only after 
 
 it('changes presets with the keyboard and keeps the choices wrapped on narrow layouts', async () => {
   mount()
-  const presets = screen.getByRole('group', { name: 'Amount (CNY)' })
-  expect(presets).toHaveClass('flex-wrap')
   const first = screen.getByRole('button', { name: '¥10' })
-  first.focus()
-  fireEvent.keyDown(first, { key: 'ArrowRight' })
+  expect(first.closest('[role="group"]')).toHaveClass('flex-wrap')
+  await act(async () => {
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowRight' })
+  })
   const second = screen.getByRole('button', { name: '¥20' })
   expect(second).toHaveFocus()
   await act(async () => {
