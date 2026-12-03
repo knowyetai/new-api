@@ -228,6 +228,49 @@ it('refreshes balances and records only after the server reports successful sett
   expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
 })
 
+it('cancels a pending payment with the close button without footer actions', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  const dialog = screen.getByRole('dialog', { name: 'Scan with Alipay' })
+  expect(
+    within(dialog).queryByRole('button', { name: 'Cancel Payment' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByRole('button', { name: 'Check payment status' })
+  ).not.toBeInTheDocument()
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/order/USR17ORDER/cancel',
+    {},
+    expect.objectContaining({ fetchOptions: { keepalive: true } })
+  )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(screen.getByText('Payment cancelled')).toBeVisible()
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+})
+
+it('automatically retries a failed status query and confirms payment without manual action', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
+  await tick(2500)
+  expect(refresh).not.toHaveBeenCalled()
+  expect(screen.getByRole('dialog')).toBeVisible()
+  order = { ...order, status: 'success', can_pay: false, qr_code: '' }
+  await tick(5000)
+  expect(screen.getByText('Payment received')).toBeVisible()
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+})
+
 it('cancels the created order when the dialog is closed before creation returns', async () => {
   mount()
   await tick()
@@ -242,7 +285,7 @@ it('cancels the created order when the dialog is closed before creation returns'
     fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
   })
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   })
   await act(async () =>
     resolveCreate({ data: { message: 'success', data: order } })
@@ -267,13 +310,13 @@ it('checks settlement when payment wins the race with cancellation', async () =>
   })
   order = { ...order, status: 'success' }
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   })
   expect(screen.getByText('Payment received')).toBeVisible()
   expect(refresh).toHaveBeenCalledOnce()
 })
 
-it('reuses the original request ID when creation times out', async () => {
+it('reuses the original request ID to cancel when closing after creation times out', async () => {
   mount()
   await tick()
   vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
@@ -281,16 +324,20 @@ it('reuses the original request ID when creation times out', async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
   })
   await act(async () => {
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Check payment status' })
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   })
   const creates = vi
     .mocked(api.post)
     .mock.calls.filter(([url]) => url.endsWith('/pay'))
   expect(creates).toHaveLength(2)
   expect(creates[1][1]).toEqual(creates[0][1])
-  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/order/USR17ORDER/cancel',
+    {},
+    expect.any(Object)
+  )
+  expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
+  expect(screen.getByText('Payment cancelled')).toBeVisible()
 })
 
 it('keeps an uncertain order without showing a QR code or creating another order', async () => {
@@ -401,7 +448,7 @@ it('keeps cancellation pending after a network failure and clears it only after 
   })
   vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   })
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
   expect(sessionStorage.getItem('new-api-lianlian:17')).toContain('USR17ORDER')

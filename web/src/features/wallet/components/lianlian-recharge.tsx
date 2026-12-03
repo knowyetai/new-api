@@ -247,7 +247,6 @@ export function LianlianRecharge(props: Props) {
         state={state}
         message={messages[state.message]}
         onCancel={payment.cancel}
-        onRetry={payment.retry}
       />
     </section>
   )

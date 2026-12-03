@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCNYAmount } from '@/lib/currency'
 
@@ -32,7 +31,6 @@ interface Props {
   state: LianlianPaymentState
   message: string
   onCancel: () => Promise<void>
-  onRetry: () => Promise<void>
 }
 
 export function LianlianPaymentDialog(props: Props) {
@@ -68,19 +66,6 @@ export function LianlianPaymentDialog(props: Props) {
       )}
       contentClassName='sm:max-w-md'
       bodyClassName='flex flex-col items-center gap-4 text-center'
-      footer={
-        <>
-          <Button variant='outline' onClick={() => void props.onCancel()}>
-            {t('Cancel Payment')}
-          </Button>
-          <Button
-            disabled={props.state.busy}
-            onClick={() => void props.onRetry()}
-          >
-            {t('Check payment status')}
-          </Button>
-        </>
-      }
     >
       {canPay && (
         <>
