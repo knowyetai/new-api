@@ -85,11 +85,11 @@ export function LianlianPaymentDialog(props: Props) {
       {canPay && (
         <>
           <p className='text-2xl font-semibold'>
-            {formatCNYAmount(order.payable_amount_cents! / 100, locale)}
+            {formatCNYAmount((order.payable_amount_cents ?? 0) / 100, locale)}
           </p>
           <div className='rounded-lg bg-white p-4'>
             <QRCodeSVG
-              value={order.qr_code!}
+              value={order.qr_code ?? ''}
               size={220}
               marginSize={2}
               title={t('Payment QR code')}

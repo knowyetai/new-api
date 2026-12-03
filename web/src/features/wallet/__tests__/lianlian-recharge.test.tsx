@@ -16,8 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, cleanup, render, screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react'
 import i18next from 'i18next'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -85,23 +91,24 @@ async function tick(milliseconds = 300) {
 }
 
 function mount() {
-  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
   const result = render(
     <StrictMode>
       <LianlianRecharge userId={17} minAmountCents={1} onRefresh={refresh} />
     </StrictMode>
   )
-  return { user, ...result }
+  return result
 }
 
 it('shows the server quote without Credit and opens an Alipay QR order directly', async () => {
-  const { user } = mount()
+  mount()
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
   await tick()
   expect(screen.getByText(/Amount to pay:/).textContent).toContain('¥9')
   expect(screen.queryByText(/Credit/i)).not.toBeInTheDocument()
   expect(api.get).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
   const dialog = screen.getByRole('dialog', { name: 'Scan with Alipay' })
   expect(within(dialog).getByText('¥9')).toBeVisible()
   expect(within(dialog).getByTitle('Payment QR code')).toBeInTheDocument()
@@ -114,11 +121,15 @@ it('shows the server quote without Credit and opens an Alipay QR order directly'
 })
 
 it('accepts custom cents and quotes the exact amount without fetching quota configuration', async () => {
-  const { user } = mount()
-  await user.click(screen.getByRole('button', { name: 'Custom', exact: true }))
+  mount()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+  })
   const input = screen.getByRole('textbox', { name: 'Custom amount (CNY)' })
   expect(input).toHaveFocus()
-  await user.type(input, '0.01')
+  await act(async () => {
+    fireEvent.change(input, { target: { value: '0.01' } })
+  })
   await tick()
   expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/amount', {
     amount_cents: 1,
@@ -131,12 +142,14 @@ it('accepts custom cents and quotes the exact amount without fetching quota conf
 it.each(['0', '-1', '0.001', '1e2', '100000.01', 'abc'])(
   'rejects custom input %s without submitting a quote or creating an order',
   async (value) => {
-    const { user } = mount()
-    await user.click(
-      screen.getByRole('button', { name: 'Custom', exact: true })
-    )
+    mount()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+    })
     const input = screen.getByRole('textbox', { name: 'Custom amount (CNY)' })
-    await user.type(input, value)
+    await act(async () => {
+      fireEvent.change(input, { target: { value: value } })
+    })
     await tick()
     expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
@@ -152,9 +165,11 @@ it('ignores an older quote after another amount is selected', async () => {
         resolveOld = resolve
       })
   )
-  const { user } = mount()
+  mount()
   await tick()
-  await user.click(screen.getByRole('button', { name: '¥20', exact: true }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '¥20' }))
+  })
   await tick()
   await act(async () =>
     resolveOld({
@@ -169,21 +184,25 @@ it('ignores an older quote after another amount is selected', async () => {
 
 it('disables payment on quote failure and allows an explicit retry', async () => {
   vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
-  const { user } = mount()
+  mount()
   await tick()
   expect(screen.getByRole('alert')).toHaveTextContent(
     'Unable to calculate payment amount'
   )
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
-  await user.click(screen.getByRole('button', { name: 'Retry', exact: true }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  })
   await tick()
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
 })
 
 it('refreshes balances and records only after the server reports successful settlement', async () => {
-  const { user } = mount()
+  mount()
   await tick()
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
   order = { ...order, status: 'success', can_pay: false, qr_code: '' }
   await tick(2500)
   expect(refresh).toHaveBeenCalledOnce()
@@ -192,7 +211,7 @@ it('refreshes balances and records only after the server reports successful sett
 })
 
 it('cancels the created order when the dialog is closed before creation returns', async () => {
-  const { user } = mount()
+  mount()
   await tick()
   let resolveCreate!: (response: unknown) => void
   vi.mocked(api.post).mockImplementationOnce(
@@ -201,8 +220,12 @@ it('cancels the created order when the dialog is closed before creation returns'
         resolveCreate = resolve
       })
   )
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
-  await user.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+  })
   await act(async () =>
     resolveCreate({ data: { message: 'success', data: order } })
   )
@@ -216,24 +239,34 @@ it('cancels the created order when the dialog is closed before creation returns'
 })
 
 it('checks settlement when payment wins the race with cancellation', async () => {
-  const { user } = mount()
+  mount()
   await tick()
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
   vi.mocked(api.post).mockResolvedValueOnce({
     data: { message: 'error', data: '当前订单状态不可取消' },
   })
   order = { ...order, status: 'success' }
-  await user.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel Payment' }))
+  })
   expect(screen.getByText('Payment received')).toBeVisible()
   expect(refresh).toHaveBeenCalledOnce()
 })
 
 it('reuses the original request ID when creation times out', async () => {
-  const { user } = mount()
+  mount()
   await tick()
   vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
-  await user.click(screen.getByRole('button', { name: 'Check payment status' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Check payment status' })
+    )
+  })
   const creates = vi
     .mocked(api.post)
     .mock.calls.filter(([url]) => url.endsWith('/pay'))
@@ -243,7 +276,7 @@ it('reuses the original request ID when creation times out', async () => {
 })
 
 it('keeps an uncertain order without showing a QR code or creating another order', async () => {
-  const { user } = mount()
+  mount()
   await tick()
   vi.mocked(api.post).mockResolvedValueOnce({
     data: {
@@ -257,7 +290,9 @@ it('keeps an uncertain order without showing a QR code or creating another order
     },
   })
   order = { trade_no: order.trade_no, status: 'create_unknown', can_pay: false }
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
   await tick(2500)
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
   expect(
@@ -269,10 +304,12 @@ it('keeps an uncertain order without showing a QR code or creating another order
 })
 
 it('hides an expired QR code while checking the authoritative order status', async () => {
-  const { user } = mount()
+  mount()
   await tick()
   order.expires_at = Date.now() / 1000 + 1
-  await user.click(screen.getByRole('button', { name: 'Pay now' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
   await tick(1000)
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
   expect(refresh).not.toHaveBeenCalled()
@@ -284,12 +321,16 @@ it('hides an expired QR code while checking the authoritative order status', asy
 it.each(['pagehide', 'unmount'])(
   'cancels a pending order on %s',
   async (event) => {
-    const { user, unmount } = mount()
+    const { unmount } = mount()
     await tick()
-    await user.click(screen.getByRole('button', { name: 'Pay now' }))
-    if (event === 'pagehide')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+    })
+    if (event === 'pagehide') {
       act(() => window.dispatchEvent(new Event('pagehide')))
-    else unmount()
+    } else {
+      unmount()
+    }
     await tick(0)
     expect(api.post).toHaveBeenCalledWith(
       '/api/user/lianlian/order/USR17ORDER/cancel',

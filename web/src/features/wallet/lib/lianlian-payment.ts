@@ -176,8 +176,9 @@ export class LianlianPayment {
       const stored = JSON.parse(
         sessionStorage.getItem(this.storageKey) || 'null'
       ) as PaymentIntent | null
-      if (stored?.request_id === this.intent?.request_id)
+      if (stored?.request_id === this.intent?.request_id) {
         sessionStorage.removeItem(this.storageKey)
+      }
     } catch {
       /* A later visit can confirm the already completed order again. */
     }
@@ -249,8 +250,9 @@ export class LianlianPayment {
       message: 'confirming',
     })
     this.stop()
-    if (this.active && !this.intent?.abandoned)
+    if (this.active && !this.intent?.abandoned) {
       this.timer = setTimeout(() => void this.poll(), 2500)
+    }
   }
 
   private async poll() {
