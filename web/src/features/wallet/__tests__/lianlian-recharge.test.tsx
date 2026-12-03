@@ -99,8 +99,18 @@ function mount() {
   return result
 }
 
-it('shows the server quote without Credit and opens an Alipay QR order directly', async () => {
+it('shows a compact Alipay form in brand blue with the server quote and opens a QR order', async () => {
   mount()
+  const method = screen.getByRole('button', { name: 'Alipay' })
+  expect(method).toHaveClass('w-full', 'max-w-60', 'h-16')
+  expect(within(method).getByTitle('Alipay').closest('svg')).toHaveStyle({
+    color: '#1677FF',
+  })
+  expect(screen.getByRole('button', { name: 'Pay now' })).toHaveClass(
+    'w-full',
+    'sm:w-40',
+    'h-10'
+  )
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
   await tick()
   expect(screen.getByText(/Amount to pay:/).textContent).toContain('¥9')
@@ -126,6 +136,7 @@ it('accepts custom cents and quotes the exact amount without fetching quota conf
     fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
   })
   const input = screen.getByRole('textbox', { name: 'Custom amount (CNY)' })
+  expect(input).toHaveClass('max-w-xs')
   expect(input).toHaveFocus()
   await act(async () => {
     fireEvent.change(input, { target: { value: '0.01' } })
