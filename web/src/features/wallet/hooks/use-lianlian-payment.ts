@@ -31,12 +31,22 @@ export function useLianlianPayment(
   const state = useSyncExternalStore(payment.subscribe, payment.getSnapshot)
 
   useEffect(() => {
+    const resume = () => {
+      payment.connect()
+      payment.revalidate()
+    }
     payment.connect()
     window.addEventListener('pagehide', payment.leave)
-    window.addEventListener('pageshow', payment.connect)
+    window.addEventListener('pageshow', resume)
+    window.addEventListener('online', payment.revalidate)
+    window.addEventListener('focus', payment.revalidate)
+    document.addEventListener('visibilitychange', payment.revalidate)
     return () => {
       window.removeEventListener('pagehide', payment.leave)
-      window.removeEventListener('pageshow', payment.connect)
+      window.removeEventListener('pageshow', resume)
+      window.removeEventListener('online', payment.revalidate)
+      window.removeEventListener('focus', payment.revalidate)
+      document.removeEventListener('visibilitychange', payment.revalidate)
       payment.disconnect()
     }
   }, [payment])

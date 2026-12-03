@@ -17,12 +17,33 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { createServerError } from '@/lib/server-error-message'
 
 import type { LianlianOrder, LianlianPaymentRequest } from './types'
 
 export class LianlianPaymentError extends Error {
-  constructor(public readonly definitive = false) {
-    super('Payment request failed')
+  readonly definitive: boolean
+  readonly requiresAmountChange: boolean
+
+  constructor(
+    options: { definitive?: boolean; response?: PaymentResponse } = {}
+  ) {
+    const response = options.response
+    const reason = typeof response?.data === 'string' ? response.data : ''
+    // This legacy API puts the actionable reason in data, not message.
+    // Retain the original response in the cause chain for shared handling.
+    const origin = createServerError(
+      {
+        ...response,
+        message: reason || response?.message,
+        message_key: rejectionMessageKeys[reason] || response?.message_key,
+        cause: response,
+      },
+      'Payment request failed'
+    )
+    super(origin.message, { cause: origin })
+    this.definitive = options.definitive ?? false
+    this.requiresAmountChange = amountRejections.has(reason)
   }
 }
 
@@ -46,8 +67,29 @@ const rejectedReasons = new Set([
   '支付金额超出范围',
 ])
 
+const amountRejections = new Set([
+  '充值金额不能小于 0.01 元',
+  '支付金额过低',
+  '支付金额超出范围',
+])
+
+const rejectionMessageKeys: Record<string, string> = {
+  支付服务暂时不可用: 'Payment service is temporarily unavailable.',
+  充值服务未启用:
+    'Online payment is not enabled. Please contact the administrator.',
+  参数错误: 'Invalid parameters',
+  支付方式不存在: 'Payment method does not exist',
+  缺少充值金额: 'Top-up amount is required.',
+  'amount 与 amount_cents 不一致': 'The submitted top-up amounts do not match.',
+  '充值金额不能小于 0.01 元': 'Minimum top-up amount is CNY 0.01.',
+  支付金额过低: 'Payment amount is too low',
+  支付金额超出范围: 'Payment amount is out of range.',
+}
+
 interface PaymentResponse {
   message?: string
+  message_key?: string
+  message_params?: Record<string, unknown>
   code?: string
   data?: unknown
 }
@@ -57,11 +99,13 @@ function paymentData(response: PaymentResponse): Record<string, unknown> {
     response.message !== 'success' &&
     response.code !== 'LIANLIAN_CREATE_UNKNOWN'
   ) {
-    throw new LianlianPaymentError(
-      rejectedCodes.has(response.code || '') ||
+    throw new LianlianPaymentError({
+      response,
+      definitive:
+        rejectedCodes.has(response.code || '') ||
         (typeof response.data === 'string' &&
-          rejectedReasons.has(response.data))
-    )
+          rejectedReasons.has(response.data)),
+    })
   }
   if (!response.data || typeof response.data !== 'object') {
     throw new LianlianPaymentError()

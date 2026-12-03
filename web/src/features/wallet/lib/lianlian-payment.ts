@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { nanoid } from 'nanoid'
 import { z } from 'zod'
+
+import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   cancelLianlianOrder,
@@ -25,6 +28,7 @@ import {
   LianlianPaymentError,
 } from '../lianlian-api'
 import type { LianlianOrder, LianlianPaymentRequest } from '../types'
+import { LianlianSettlementObserver } from './lianlian-settlement'
 
 // Preserve the portal's custom-amount limit. The server still validates the
 // payable amount after applying group ratios and discounts.
@@ -54,6 +58,7 @@ export interface LianlianPaymentState {
   busy: boolean
   open: boolean
   order: LianlianOrder | null
+  error: unknown
   message:
     | 'idle'
     | 'creating'
@@ -66,6 +71,7 @@ export interface LianlianPaymentState {
     | 'expired'
     | 'failed'
     | 'storage_error'
+    | 'id_error'
 }
 
 // Payment operations outlive the dialog. In particular, closing during create
@@ -76,19 +82,28 @@ export class LianlianPayment {
   private epoch = 0
   private failures = 0
   private timer: ReturnType<typeof setTimeout> | undefined
+  private readonly settlements: LianlianSettlementObserver
   private listeners = new Set<() => void>()
   private state: LianlianPaymentState = {
     hasIntent: false,
     busy: false,
     open: false,
     order: null,
+    error: null,
     message: 'idle',
   }
 
   constructor(
     private readonly userId: number,
     private readonly onRefresh: () => Promise<void>
-  ) {}
+  ) {
+    this.settlements = new LianlianSettlementObserver(userId, async () => {
+      await this.onRefresh()
+      if (this.active && !this.intent) {
+        this.update({ message: 'success', error: null })
+      }
+    })
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -124,9 +139,14 @@ export class LianlianPayment {
   }
 
   connect = () => {
-    this.active = true
     this.epoch++
-    if (this.intent || this.state.busy) return
+    if (this.active) return
+    this.active = true
+    this.settlements.connect()
+    if (this.intent || this.state.busy) {
+      this.revalidate()
+      return
+    }
     try {
       const saved = JSON.parse(
         sessionStorage.getItem(this.storageKey) || 'null'
@@ -168,15 +188,43 @@ export class LianlianPayment {
 
   leave = () => {
     this.active = false
+    this.settlements.disconnect()
     void this.cancel()
+  }
+
+  revalidate = () => {
+    if (!this.active || document.visibilityState === 'hidden') return
+    this.settlements.connect()
+    void this.retry()
+    void this.onRefresh().catch(() => {})
   }
 
   private stop() {
     clearTimeout(this.timer)
+    this.timer = undefined
+  }
+
+  private schedule() {
+    this.stop()
+    if (!this.active || !this.intent) return
+    this.timer = setTimeout(
+      () => void this.retry(),
+      Math.min(30000, 2500 * 2 ** Math.min(Math.max(this.failures - 1, 0), 4))
+    )
   }
 
   private finish(status: 'success' | 'cancelled' | 'expired' | 'failed') {
     this.stop()
+    if (status !== 'success' && this.intent?.trade_no) {
+      if (!this.settlements.watch(this.intent.trade_no)) {
+        // Do not discard the recoverable intent if its observation cannot be saved.
+        this.intent.abandoned = true
+        this.update({ busy: false, open: false, message: 'storage_error' })
+        this.failures++
+        this.schedule()
+        return
+      }
+    }
     try {
       const stored = JSON.parse(
         sessionStorage.getItem(this.storageKey) || 'null'
@@ -194,16 +242,27 @@ export class LianlianPayment {
 
   start = async (amountCents: number) => {
     if (!this.active || this.intent || this.state.busy) return
-    this.intent = {
-      amount_cents: amountCents,
-      payment_method: 'alipay',
-      request_id: crypto.randomUUID(),
+    this.update({ error: null })
+    try {
+      if (typeof globalThis.crypto?.getRandomValues !== 'function') {
+        this.update({ message: 'id_error' })
+        return
+      }
+      this.intent = {
+        amount_cents: amountCents,
+        payment_method: 'alipay',
+        request_id: nanoid(),
+      }
+    } catch {
+      this.update({ message: 'id_error' })
+      return
     }
     if (!this.save()) {
       this.intent = null
       this.update({ message: 'storage_error' })
       return
     }
+    this.failures = 0
     this.update({ open: true, order: null })
     await this.create()
   }
@@ -231,15 +290,24 @@ export class LianlianPayment {
       if (this.intent !== target) return
       if (error instanceof LianlianPaymentError && error.definitive) {
         this.finish('failed')
+        if (this.active) {
+          this.update({ error })
+          handleServerError(error)
+        }
       } else {
+        this.failures++
         this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })
       }
     } finally {
-      if (this.intent === target) this.update({ busy: false })
+      if (this.intent === target) {
+        this.update({ busy: false })
+        this.schedule()
+      }
     }
   }
 
   private acceptOrder(order: LianlianOrder) {
+    this.failures = 0
     if (['success', 'cancelled', 'expired', 'failed'].includes(order.status)) {
       this.finish(
         order.status as 'success' | 'cancelled' | 'expired' | 'failed'
@@ -254,27 +322,27 @@ export class LianlianPayment {
       order: { ...order, expires_at: expiresAt },
       message: 'confirming',
     })
-    this.stop()
-    if (this.active && !this.intent?.abandoned) {
-      this.timer = setTimeout(() => void this.poll(), 2500)
-    }
   }
 
   private async poll() {
     const target = this.intent
-    if (!this.active || !target?.trade_no || target.abandoned) return
+    if (!this.active || !target?.trade_no || this.state.busy) return
+    this.update({ busy: true })
     try {
       const order = await getLianlianOrder(target.trade_no)
-      if (this.intent !== target || target.abandoned || !this.active) return
-      this.failures = 0
-      this.acceptOrder(order)
+      if (this.intent !== target) return
+      if (order.status === 'success') this.finish('success')
+      else if (target.abandoned) await this.cancelOrder(target)
+      else this.acceptOrder(order)
     } catch {
-      if (this.intent !== target || target.abandoned || !this.active) return
-      this.update({ message: 'retry' })
-      this.timer = setTimeout(
-        () => void this.poll(),
-        Math.min(30000, 2500 * 2 ** Math.min(++this.failures, 4))
-      )
+      if (this.intent !== target) return
+      this.failures++
+      this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })
+    } finally {
+      if (this.intent === target) {
+        this.update({ busy: false })
+        this.schedule()
+      }
     }
   }
 
@@ -282,6 +350,7 @@ export class LianlianPayment {
     this.stop()
     const target = this.intent
     if (!target) return
+    if (!target.abandoned) this.failures = 0
     target.abandoned = true
     this.save()
     this.update({ open: false, message: 'cancelling' })
@@ -293,7 +362,10 @@ export class LianlianPayment {
     }
     this.update({ busy: true })
     await this.cancelOrder(target)
-    if (this.intent === target) this.update({ busy: false })
+    if (this.intent === target) {
+      this.update({ busy: false })
+      this.schedule()
+    }
   }
 
   private async cancelOrder(target: PaymentIntent) {
@@ -317,12 +389,16 @@ export class LianlianPayment {
       } catch {
         /* Keep the intent until the outcome can be confirmed. */
       }
-      if (this.intent === target) this.update({ message: 'cancel_retry' })
+      if (this.intent === target) {
+        this.failures++
+        this.update({ message: 'cancel_retry' })
+      }
     }
   }
 
   retry = async () => {
-    if (this.state.busy || !this.intent) return
+    if (!this.active || this.state.busy || !this.intent) return
+    this.stop()
     if (this.intent.abandoned) {
       await this.cancel()
       return
@@ -331,10 +407,6 @@ export class LianlianPayment {
       await this.create()
       return
     }
-    this.stop()
-    this.update({ busy: true })
     await this.poll()
-    this.update({ busy: false })
-    if (this.intent?.abandoned) await this.cancel()
   }
 }

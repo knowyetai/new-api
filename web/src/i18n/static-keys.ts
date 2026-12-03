@@ -19,6 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Legacy LianLian API error reasons normalized by the wallet adapter.
+  'Payment service is temporarily unavailable.',
+  'Online payment is not enabled. Please contact the administrator.',
+  'Invalid parameters',
+  'Payment method does not exist',
+  'Top-up amount is required.',
+  'The submitted top-up amounts do not match.',
+  'Minimum top-up amount is CNY 0.01.',
+  'Payment amount is too low',
+  'Payment amount is out of range.',
   'Confirming payment',
   'The adjusted price is outside the supported range.',
   'This expression cannot be adjusted automatically. Keep the source price or edit it manually.',

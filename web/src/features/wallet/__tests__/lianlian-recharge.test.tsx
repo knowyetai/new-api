@@ -26,11 +26,13 @@ import {
 } from '@testing-library/react'
 import i18next from 'i18next'
 import { StrictMode } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatCNYAmount } from '@/lib/currency'
+import { handleServerError } from '@/lib/handle-server-error'
 
 import { LianlianRecharge } from '../components/lianlian-recharge'
 import type { LianlianOrder } from '../types'
@@ -82,6 +84,7 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup()
   await act(() => vi.advanceTimersByTimeAsync(0))
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   sessionStorage.clear()
 })
@@ -90,10 +93,14 @@ async function tick(milliseconds = 300) {
   await act(() => vi.advanceTimersByTimeAsync(milliseconds))
 }
 
-function mount() {
+function mount(userId = 17) {
   const result = render(
     <StrictMode>
-      <LianlianRecharge userId={17} minAmountCents={1} onRefresh={refresh} />
+      <LianlianRecharge
+        userId={userId}
+        minAmountCents={1}
+        onRefresh={refresh}
+      />
     </StrictMode>
   )
   return result
@@ -215,9 +222,7 @@ it('disables payment on quote failure and allows an explicit retry', async () =>
   vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
   mount()
   await tick()
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'Unable to calculate payment amount'
-  )
+  expect(screen.getByRole('alert')).toHaveTextContent('offline')
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -261,7 +266,11 @@ it('cancels a pending payment with the close button without footer actions', asy
     expect.objectContaining({ fetchOptions: { keepalive: true } })
   )
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  expect(screen.getByText('Payment cancelled')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Payment closed. Any completed payment will still be credited.'
+    )
+  ).toBeVisible()
   expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
 })
 
@@ -280,6 +289,320 @@ it('automatically retries a failed status query and confirms payment without man
   expect(screen.getByText('Payment received')).toBeVisible()
   expect(refresh).toHaveBeenCalledOnce()
   expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+})
+
+it('observes settlement after local cancellation and QR expiry without blocking another payment', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  await tick()
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Payment closed. Any completed payment will still be credited.'
+  )
+
+  order = { ...order, status: 'expired', can_pay: false, qr_code: '' }
+  vi.setSystemTime(Date.now() + 16 * 60 * 1000)
+  await tick(30000)
+  refresh.mockClear()
+  order = { ...order, status: 'success' }
+  await tick(30000)
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(screen.getByText('Payment received')).toBeVisible()
+})
+
+it('refreshes a late settlement without closing a newer payment dialog', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  const previousOrder = { ...order, status: 'success' as const }
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  await tick()
+  order = {
+    ...order,
+    trade_no: 'USR17NEXT',
+    qr_code: 'https://example.test/next',
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      message: 'success',
+      data: url.endsWith(previousOrder.trade_no) ? previousOrder : order,
+    },
+  }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  refresh.mockClear()
+  await tick(30000)
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toContain('USR17NEXT')
+})
+
+it('restores cancelled-order observation after navigation only for its owner', async () => {
+  const first = mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  first.unmount()
+  await tick(0)
+  vi.mocked(api.get).mockClear()
+  const otherUser = mount(18)
+  await tick(30000)
+  expect(api.get).not.toHaveBeenCalled()
+  otherUser.unmount()
+  await tick(0)
+  order = { ...order, status: 'success' }
+  refresh.mockClear()
+  mount()
+  await tick(0)
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(screen.getByText('Payment received')).toBeVisible()
+})
+
+it('keeps newer cancelled orders recoverable when an old page cancellation completes late', async () => {
+  const first = mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  const previousOrder = { ...order, status: 'cancelled' as const }
+  let resolveCancellation!: (value: unknown) => void
+  vi.mocked(api.post).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveCancellation = resolve
+      })
+  )
+  first.unmount()
+  await tick(0)
+  const second = mount()
+  await tick()
+  order = { ...order, trade_no: 'USR17NEXT' }
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  await act(async () =>
+    resolveCancellation({ data: { message: 'success', data: previousOrder } })
+  )
+  second.unmount()
+  await tick(0)
+  order = { ...order, status: 'success' }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      message: 'success',
+      data: url.endsWith(previousOrder.trade_no) ? previousOrder : order,
+    },
+  }))
+  refresh.mockClear()
+  mount()
+  await tick(0)
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(screen.getByText('Payment received')).toBeVisible()
+})
+
+it.each(['online', 'focus', 'pageshow', 'visibilitychange'])(
+  'revalidates a cancelled payment on %s without waiting for the next poll',
+  async (event) => {
+    mount()
+    await tick()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    })
+    if (event === 'pageshow') {
+      await act(async () => window.dispatchEvent(new Event('pagehide')))
+    }
+    order = { ...order, status: 'success' }
+    refresh.mockClear()
+    await act(async () => {
+      const target = event === 'visibilitychange' ? document : window
+      target.dispatchEvent(new Event(event))
+    })
+    expect(refresh).toHaveBeenCalled()
+    expect(screen.getByText('Payment received')).toBeVisible()
+  }
+)
+
+it('keeps observing after the callback window when the final status check fails', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  refresh.mockClear()
+  vi.setSystemTime(Date.now() + 75 * 60 * 1000)
+  vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
+  await tick(30000)
+  expect(refresh).not.toHaveBeenCalled()
+  order = { ...order, status: 'success' }
+  await tick(30000)
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(screen.getByText('Payment received')).toBeVisible()
+  vi.mocked(api.get).mockClear()
+  await tick(30000)
+  expect(api.get).not.toHaveBeenCalled()
+})
+
+it('automatically recovers uncertain creation inside the open dialog using the same request', async () => {
+  mount()
+  await tick()
+  vi.mocked(api.post)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await tick(2500)
+  expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
+  await tick(5000)
+  const requests = vi
+    .mocked(api.post)
+    .mock.calls.filter(([url]) => url.endsWith('/pay'))
+  expect(requests).toHaveLength(3)
+  expect(requests[1][1]).toEqual(requests[0][1])
+  expect(requests[2][1]).toEqual(requests[0][1])
+  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+  expect(
+    within(screen.getByRole('dialog')).getAllByRole('button')
+  ).toHaveLength(1)
+})
+
+it('does not duplicate an in-flight recovery when connectivity returns', async () => {
+  mount()
+  await tick()
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  let resolveRecovery!: (value: unknown) => void
+  vi.mocked(api.post).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveRecovery = resolve
+      })
+  )
+  await tick(2500)
+  await act(async () => {
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  ).toHaveLength(2)
+  await act(async () =>
+    resolveRecovery({ data: { message: 'success', data: order } })
+  )
+  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+})
+
+it('creates a recoverable payment when crypto.randomUUID is unavailable', async () => {
+  vi.stubGlobal('crypto', {
+    getRandomValues: crypto.getRandomValues.bind(crypto),
+  })
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/pay', {
+    amount_cents: 1000,
+    payment_method: 'alipay',
+    request_id: expect.stringMatching(/^[!-~]{1,64}$/),
+  })
+})
+
+it('shows a recoverable error without creating an order when secure random generation is unavailable', async () => {
+  vi.stubGlobal('crypto', {})
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Secure payment setup is unavailable in this browser. Please try another browser.'
+  )
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  ).toHaveLength(0)
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+})
+
+it('shows the server amount rejection and requires a changed amount instead of retrying the same quote', async () => {
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: { message: 'error', data: '支付金额过低' },
+  })
+  mount()
+  await tick()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Payment amount is too low'
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Retry' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '¥20' }))
+  })
+  await tick()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+})
+
+it('preserves a definitive creation error without automatically resubmitting it', async () => {
+  mount()
+  await tick()
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: { message: 'error', data: '支付金额过低' },
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  await tick(30000)
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Payment amount is too low'
+  )
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  ).toHaveLength(1)
+})
+
+it('preserves an unrecognized server reason and reports the same failure only once', async () => {
+  const response = {
+    message: 'error',
+    data: 'The payment provider is undergoing maintenance.',
+  }
+  const notify = vi.spyOn(toast, 'error')
+  vi.mocked(api.post).mockResolvedValueOnce({ data: response })
+  mount()
+  await tick()
+  expect(screen.getByRole('alert')).toHaveTextContent(response.data)
+  handleServerError(response)
+  expect(notify).toHaveBeenCalledExactlyOnceWith(response.data)
 })
 
 it('cancels the created order when the dialog is closed before creation returns', async () => {
@@ -307,7 +630,11 @@ it('cancels the created order when the dialog is closed before creation returns'
     expect.objectContaining({ fetchOptions: { keepalive: true } })
   )
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
-  expect(screen.getByText('Payment cancelled')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Payment closed. Any completed payment will still be credited.'
+    )
+  ).toBeVisible()
 })
 
 it('checks settlement when payment wins the race with cancellation', async () => {
@@ -348,7 +675,11 @@ it('reuses the original request ID to cancel when closing after creation times o
     expect.any(Object)
   )
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
-  expect(screen.getByText('Payment cancelled')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Payment closed. Any completed payment will still be credited.'
+    )
+  ).toBeVisible()
 })
 
 it('keeps an uncertain order without showing a QR code or creating another order', async () => {
@@ -466,7 +797,11 @@ it('keeps cancellation pending after a network failure and clears it only after 
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry cancellation' }))
   })
-  expect(screen.getByText('Payment cancelled')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Payment closed. Any completed payment will still be credited.'
+    )
+  ).toBeVisible()
   expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
 })
 

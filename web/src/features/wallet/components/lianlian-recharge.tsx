@@ -27,10 +27,12 @@ import { Label } from '@/components/ui/label'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCNYAmount } from '@/lib/currency'
+import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { PAYMENT_TYPES } from '../constants'
 import { useLianlianPayment } from '../hooks/use-lianlian-payment'
-import { quoteLianlianPayment } from '../lianlian-api'
+import { LianlianPaymentError, quoteLianlianPayment } from '../lianlian-api'
 import {
   lianlianAmountSchema,
   maxLianlianAmountCents,
@@ -61,6 +63,7 @@ export function LianlianRecharge(props: Props) {
     payable: number
   } | null>(null)
   const [quoteFailed, setQuoteFailed] = useState(false)
+  const [quoteError, setQuoteError] = useState<unknown>(null)
   const [quoteAttempt, setQuoteAttempt] = useState(0)
   const { state, payment } = useLianlianPayment(props.userId, props.onRefresh)
   const amountCents = selected === 'custom' ? parseCnyCents(custom) : selected
@@ -80,15 +83,22 @@ export function LianlianRecharge(props: Props) {
       try {
         const payable = await quoteLianlianPayment(amountCents)
         if (current) setQuote({ requested: amountCents, payable })
-      } catch {
-        if (current) setQuoteFailed(true)
+      } catch (error) {
+        if (current) {
+          setQuoteError(error)
+          setQuoteFailed(true)
+          handleServerError(
+            error,
+            t('Unable to calculate payment amount. Please retry.')
+          )
+        }
       }
     }, 300)
     return () => {
       current = false
       clearTimeout(timer)
     }
-  }, [amountCents, valid, state.hasIntent, quoteAttempt])
+  }, [amountCents, valid, state.hasIntent, quoteAttempt, t])
 
   const messages = {
     idle: '',
@@ -102,13 +112,24 @@ export function LianlianRecharge(props: Props) {
       'Cancellation is not confirmed. Retry to check the original order.'
     ),
     success: t('Payment received'),
-    cancelled: t('Payment cancelled'),
+    cancelled: t(
+      'Payment closed. Any completed payment will still be credited.'
+    ),
     expired: t('Payment expired. Please create a new order.'),
     failed: t('Payment request failed'),
     storage_error: t(
       'Payment recovery is unavailable. Enable browser storage and retry.'
     ),
+    id_error: t(
+      'Secure payment setup is unavailable in this browser. Please try another browser.'
+    ),
   }
+  const message = state.error
+    ? getServerErrorMessage(state.error, messages[state.message])
+    : messages[state.message]
+  const requiresAmountChange =
+    quoteError instanceof LianlianPaymentError &&
+    quoteError.requiresAmountChange
 
   return (
     <section
@@ -202,14 +223,21 @@ export function LianlianRecharge(props: Props) {
       </p>
       {quoteFailed && !state.hasIntent && (
         <div role='alert' className='flex flex-wrap items-center gap-2 text-sm'>
-          {t('Unable to calculate payment amount. Please retry.')}
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={() => setQuoteAttempt((value) => value + 1)}
-          >
-            {t('Retry')}
-          </Button>
+          {getServerErrorMessage(
+            quoteError,
+            t('Unable to calculate payment amount. Please retry.')
+          )}
+          {requiresAmountChange ? (
+            <span>{t('Choose a different amount to continue.')}</span>
+          ) : (
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setQuoteAttempt((value) => value + 1)}
+            >
+              {t('Retry')}
+            </Button>
+          )}
         </div>
       )}
       <Button
@@ -225,7 +253,7 @@ export function LianlianRecharge(props: Props) {
       </Button>
       {!state.open && (
         <p role='status' aria-live='polite' className='text-sm'>
-          {messages[state.message]}
+          {message}
         </p>
       )}
       {state.hasIntent && !state.open && (
@@ -245,7 +273,7 @@ export function LianlianRecharge(props: Props) {
       </p>
       <LianlianPaymentDialog
         state={state}
-        message={messages[state.message]}
+        message={message}
         onCancel={payment.cancel}
       />
     </section>
