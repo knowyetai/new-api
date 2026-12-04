@@ -6300,6 +6300,7 @@
     "Sign in required": "需要登录",
     "Sign in to bind an account": "绑定操作需要登录",
     "Sign in with Passkey": "使用 Passkey 登录",
+    "Sign in with the account that started this payment.": "请使用发起这笔支付的账号登录。",
     "Sign out": "登出",
     "Sign out other sessions": "退出其他会话",
     "Sign out other sessions?": "退出其他会话？",

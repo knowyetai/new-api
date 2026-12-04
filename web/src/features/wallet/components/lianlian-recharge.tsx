@@ -58,8 +58,9 @@ export function LianlianRecharge(props: Props) {
     state.message === 'idle' &&
     !state.previousSettlement &&
     !state.hasIntent
-  )
+  ) {
     return null
+  }
   const messages = {
     idle: '',
     creating: t('Creating payment order...'),

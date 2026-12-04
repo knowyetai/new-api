@@ -215,10 +215,14 @@ export async function createLianlianPayment(
   request: LianlianPaymentRequest,
   expectedUserId: number
 ): Promise<LianlianOrder> {
-  const response = await api.post<PaymentResponse>(`${prefix}/pay`, request, {
-    timeout: paymentTimeout,
-    expectedUserId,
-  })
+  const response = await api.post<PaymentResponse>(
+    `${prefix}/pay`,
+    { ...request, expected_user_id: expectedUserId },
+    {
+      timeout: paymentTimeout,
+      expectedUserId,
+    }
+  )
   return paymentOrder(response.data, response.headers?.date)
 }
 

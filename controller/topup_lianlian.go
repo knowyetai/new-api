@@ -52,6 +52,8 @@ type LianlianPayRequest struct {
 	PaymentMethod string `json:"payment_method"`
 	// RequestID is accepted for clients that cannot set the idempotency header.
 	RequestID string `json:"request_id"`
+	// Optional checkout precondition. The authenticated operator always determines access.
+	ExpectedUserID *int `json:"expected_user_id,omitempty"`
 }
 
 // lianlianTopUpTarget separates the credited wallet from the authenticated actor.
@@ -198,6 +200,10 @@ func requestLianlianPay(c *gin.Context, target lianlianTopUpTarget) {
 	var req LianlianPayRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "参数错误"})
+		return
+	}
+	if req.ExpectedUserID != nil && *req.ExpectedUserID != target.OperatorID {
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Sign in with the account that started this payment."), gin.H{"code": "LIANLIAN_ACCOUNT_CHANGED"})
 		return
 	}
 	req.PaymentMethod = strings.TrimSpace(req.PaymentMethod)

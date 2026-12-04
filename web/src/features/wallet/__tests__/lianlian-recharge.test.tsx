@@ -161,11 +161,12 @@ it('aligns the blue Alipay controls with the amount choices and opens a QR order
   expect(api.post).toHaveBeenCalledWith(
     '/api/user/lianlian/pay',
     {
+      expected_user_id: 17,
       amount_cents: 1000,
       payment_method: 'alipay',
       request_id: expect.any(String),
     },
-    expect.objectContaining({ timeout: expect.any(Number) })
+    expect.objectContaining({ expectedUserId: 17, timeout: expect.any(Number) })
   )
   expect(refresh).not.toHaveBeenCalled()
 })
@@ -559,6 +560,7 @@ it('creates a recoverable payment when crypto.randomUUID is unavailable', async 
   expect(api.post).toHaveBeenCalledWith(
     '/api/user/lianlian/pay',
     {
+      expected_user_id: 17,
       amount_cents: 1000,
       payment_method: 'alipay',
       request_id: expect.stringMatching(/^[!-~]{1,64}$/),
@@ -972,6 +974,7 @@ it('restores an unresolved creation after navigation and cancels it using the sa
   expect(api.post).toHaveBeenCalledWith(
     '/api/user/lianlian/pay',
     {
+      expected_user_id: 17,
       amount_cents: 1000,
       payment_method: 'alipay',
       request_id: 'original-request',

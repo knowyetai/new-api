@@ -225,8 +225,9 @@ export class LianlianPayment {
           localStorage,
           this.abandonedPrefix + saved.request_id
         )
-        if (abandoned?.abandoned && abandoned.request_id === saved.request_id)
+        if (abandoned?.abandoned && abandoned.request_id === saved.request_id) {
           saved = abandoned
+        }
       } else {
         for (const key of Object.keys(localStorage)) {
           if (!key.startsWith(this.abandonedPrefix)) continue
@@ -323,14 +324,14 @@ export class LianlianPayment {
     } catch {
       /* A later visit can confirm the already completed order again. */
     }
-    if (this.intent?.abandoned) {
+    const completed = this.intent?.request_id
+    if (completed) {
       try {
-        localStorage.removeItem(this.abandonedPrefix + this.intent.request_id)
+        localStorage.removeItem(this.abandonedPrefix + completed)
       } catch {
         /* A later visit can confirm the terminal order again. */
       }
     }
-    const completed = this.intent?.request_id
     this.intent = null
     this.update({ busy: false, open: false, order: null, message: status })
     if (this.active && status !== 'success' && status !== 'confirming') {

@@ -136,7 +136,7 @@ function UserWallet(props: WalletProps & { userId?: number }) {
           disableDuplicate: fresh,
           timeout: 30_000,
         })
-        if (!response.success || !response.data) {
+        if (!response.success || !Number.isSafeInteger(response.data?.quota)) {
           throw createServerError(response)
         }
         const auth = useAuthStore.getState().auth
@@ -151,7 +151,7 @@ function UserWallet(props: WalletProps & { userId?: number }) {
           appliedWalletRead.current = read
           const wallet = response.data as UserWalletData
           setUser(wallet)
-          if (auth.user.quota !== wallet.quota) {
+          if (fresh && auth.user.quota !== wallet.quota) {
             auth.setUser({ ...auth.user, quota: wallet.quota })
           }
         }

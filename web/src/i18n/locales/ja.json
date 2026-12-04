@@ -6300,6 +6300,7 @@
     "Sign in required": "ログインが必要です",
     "Sign in to bind an account": "アカウントを連携するにはログインしてください",
     "Sign in with Passkey": "Passkeyでログイン",
+    "Sign in with the account that started this payment.": "この支払いを開始したアカウントでログインしてください。",
     "Sign out": "ログアウト",
     "Sign out other sessions": "他のセッションをサインアウト",
     "Sign out other sessions?": "他のセッションからサインアウトしますか？",

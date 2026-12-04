@@ -90,6 +90,7 @@ it.each([
   'network error',
   'business failure',
   'missing wallet data',
+  'missing balance',
   'an older balance read in flight',
 ])(
   'retains settlement recovery after %s and clears it only after the displayed balance refreshes',
@@ -123,7 +124,8 @@ it.each([
           if (failure === 'network error') throw new Error('wallet unavailable')
           return {
             data: {
-              success: failure === 'missing wallet data',
+              success: failure.startsWith('missing'),
+              data: failure === 'missing balance' ? { id: 17 } : undefined,
               message: 'Wallet data is temporarily unavailable.',
             },
           }
@@ -165,7 +167,7 @@ it.each([
     await act(() => vi.advanceTimersByTimeAsync(0))
 
     expect(screen.getByText(formatQuota(500000))).toBeVisible()
-    expect(localStorage.getItem(storageKey + ':USR17SETTLED')).toContain(
+    expect(localStorage.getItem(`${storageKey}:USR17SETTLED`)).toContain(
       'USR17SETTLED'
     )
     expect(screen.queryByText('Payment received')).not.toBeInTheDocument()
@@ -186,7 +188,7 @@ it.each([
     expect(
       screen.getByText('Payment received for order USR17SETTLED.')
     ).toBeVisible()
-    expect(localStorage.getItem(storageKey + ':USR17SETTLED')).toBeNull()
+    expect(localStorage.getItem(`${storageKey}:USR17SETTLED`)).toBeNull()
   }
 )
 
@@ -204,13 +206,14 @@ it.each([true, false])(
     )
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/user/self') throw new Error('wallet offline')
-      if (url === '/api/user/topup/info' && !enabled)
+      if (url === '/api/user/topup/info' && !enabled) {
         return {
           data: {
             success: true,
             data: { enable_lianlian_topup: false, pay_methods: [] },
           },
         }
+      }
       if (url.endsWith('/order/USR17SAVED')) {
         return {
           data: {
@@ -332,5 +335,51 @@ it('refreshes open history as soon as settlement is known while the balance endp
         url.includes('/topup/self?') && config?.disableDuplicate
     )
   ).toBe(true)
-  expect(localStorage.getItem(storageKey + ':LATE')).toContain('LATE')
+  expect(localStorage.getItem(`${storageKey}:LATE`)).toContain('LATE')
+})
+
+it('keeps the new account balance when a previous account’s settlement read finishes late', async () => {
+  sessionStorage.setItem(
+    'new-api-lianlian-observations:v1:17',
+    JSON.stringify([
+      { trade_no: 'PREVIOUS', until: Date.now() + 60000, settled: true },
+    ])
+  )
+  let releaseBalance!: () => void
+  const settlementRead = new Promise<void>((resolve) => {
+    releaseBalance = resolve
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url !== '/api/user/self') return walletResponse(url)
+    const id = useAuthStore.getState().auth.user?.id
+    if (id === 17 && config?.disableDuplicate) await settlementRead
+    return {
+      data: {
+        success: true,
+        data: { id, quota: id === 17 ? 1000000 : 500000 },
+      },
+    }
+  })
+  await act(async () =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Wallet />
+      </QueryClientProvider>
+    )
+  )
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  await act(async () =>
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 18, username: 'next', role: 1, quota: 500000 })
+  )
+  await act(async () => releaseBalance())
+  expect(useAuthStore.getState().auth.user).toMatchObject({
+    id: 18,
+    quota: 500000,
+  })
+  expect(screen.getByText(formatQuota(500000))).toBeVisible()
+  expect(
+    localStorage.getItem('new-api-lianlian-observations:v1:17:PREVIOUS')
+  ).toContain('PREVIOUS')
 })

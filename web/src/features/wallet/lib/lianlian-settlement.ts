@@ -86,7 +86,7 @@ export class LianlianSettlementObserver {
   }
 
   private readObservations() {
-    const prefix = this.storageKey + ':'
+    const prefix = `${this.storageKey}:`
     const observations: Observation[] = []
     // Earlier versions kept all observations for a tab in one session record.
     const legacy = sessionStorage.getItem(this.storageKey)
@@ -120,7 +120,7 @@ export class LianlianSettlementObserver {
 
   private persist(tradeNo: string, observation?: Observation): boolean {
     try {
-      const key = this.storageKey + ':' + tradeNo
+      const key = `${this.storageKey}:${tradeNo}`
       if (observation) localStorage.setItem(key, JSON.stringify(observation))
       else localStorage.removeItem(key)
       return true
