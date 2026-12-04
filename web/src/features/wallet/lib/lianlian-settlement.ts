@@ -20,15 +20,13 @@ import { z } from 'zod'
 
 import { getLianlianOrder } from '../lianlian-api'
 
-const observationSchema = z.array(
-  z.object({
-    trade_no: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
-    until: z.number().int().positive(),
-    settled: z.literal(true).optional(),
-  })
-)
+const observationSchema = z.object({
+  trade_no: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  until: z.number().int().positive(),
+  settled: z.literal(true).optional(),
+})
 
-type Observation = z.infer<typeof observationSchema>[number]
+type Observation = z.infer<typeof observationSchema>
 
 // Allow the full payment lifetime plus the server's callback retry window,
 // including orders whose creation response (and create_time) was lost.
@@ -44,7 +42,7 @@ export class LianlianSettlementObserver {
 
   constructor(
     private readonly userId: number,
-    private readonly onSettled: () => Promise<void>
+    private readonly onSettled: (tradeNo: string) => Promise<void>
   ) {}
 
   private get storageKey() {
@@ -88,33 +86,43 @@ export class LianlianSettlementObserver {
   }
 
   private readObservations() {
-    const stored = sessionStorage.getItem(this.storageKey)
-    try {
-      const saved = observationSchema.safeParse(JSON.parse(stored || '[]'))
-      return saved.success ? saved.data : []
-    } catch {
-      // Malformed recovery data must not prevent future cancellations.
-      return []
+    const prefix = this.storageKey + ':'
+    const observations: Observation[] = []
+    // Earlier versions kept all observations for a tab in one session record.
+    const legacy = sessionStorage.getItem(this.storageKey)
+    if (legacy) {
+      let orders: Observation[] = []
+      try {
+        orders = observationSchema.array().parse(JSON.parse(legacy))
+      } catch {
+        /* Discard malformed legacy records. */
+      }
+      for (const order of orders) {
+        if (!localStorage.getItem(prefix + order.trade_no)) {
+          localStorage.setItem(prefix + order.trade_no, JSON.stringify(order))
+        }
+      }
+      sessionStorage.removeItem(this.storageKey)
     }
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue
+      try {
+        const order = observationSchema.parse(
+          JSON.parse(localStorage.getItem(key) ?? 'null')
+        )
+        if (key === prefix + order.trade_no) observations.push(order)
+      } catch {
+        localStorage.removeItem(key)
+      }
+    }
+    return observations
   }
 
   private persist(tradeNo: string, observation?: Observation): boolean {
     try {
-      // An old page's keepalive cancellation may finish after a new observer
-      // connects. Update just this order without overwriting its other records.
-      const orders = new Map(
-        this.readObservations().map((order) => [order.trade_no, order])
-      )
-      if (observation) orders.set(tradeNo, observation)
-      else orders.delete(tradeNo)
-      if (orders.size) {
-        sessionStorage.setItem(
-          this.storageKey,
-          JSON.stringify([...orders.values()])
-        )
-      } else {
-        sessionStorage.removeItem(this.storageKey)
-      }
+      const key = this.storageKey + ':' + tradeNo
+      if (observation) localStorage.setItem(key, JSON.stringify(observation))
+      else localStorage.removeItem(key)
       return true
     } catch {
       return false
@@ -136,7 +144,7 @@ export class LianlianSettlementObserver {
         [...this.orders].map(async ([tradeNo, observation]) => {
           try {
             if (!observation.settled) {
-              const order = await getLianlianOrder(tradeNo)
+              const order = await getLianlianOrder(tradeNo, this.userId)
               if (!this.active) return
               if (order.status === 'success') {
                 observation.settled = true
@@ -145,7 +153,7 @@ export class LianlianSettlementObserver {
                 return
               }
             }
-            if (observation.settled) await this.onSettled()
+            if (observation.settled) await this.onSettled(tradeNo)
             if (this.active && this.persist(tradeNo)) {
               this.orders.delete(tradeNo)
             }

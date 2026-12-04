@@ -4932,6 +4932,7 @@
     "Payment page opened": "Payment page opened",
     "Payment QR code": "Payment QR code",
     "Payment received": "Payment received",
+    "Payment received for order {{tradeNo}}.": "Payment received for order {{tradeNo}}.",
     "Payment recovery is unavailable. Enable browser storage and retry.": "Payment recovery is unavailable. Enable browser storage and retry.",
     "Payment request failed": "Payment request failed",
     "Payment result is not confirmed. Check the original order before paying again.": "Payment result is not confirmed. Check the original order before paying again.",

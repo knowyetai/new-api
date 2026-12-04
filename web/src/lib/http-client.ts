@@ -38,6 +38,7 @@ declare module 'axios' {
     skipErrorHandler?: boolean
     disableDuplicate?: boolean
     skipAuthRefresh?: boolean
+    expectedUserId?: number
     authRetry?: boolean
     acceptAuthRotation?: boolean
     singleUseAuthorization?: boolean
@@ -63,7 +64,7 @@ api.get = ((url: string, config: ApiRequestConfig = {}) => {
 
   const params = config.params ? JSON.stringify(config.params) : '{}'
   const sessionSID = useAuthStore.getState().auth.session?.sid || 'anonymous'
-  const key = `${sessionSID}:${url}?${params}`
+  const key = JSON.stringify([sessionSID, config.expectedUserId, url, params])
   const existingRequest = inFlightGet.get(key)
   if (existingRequest) return existingRequest
 
@@ -97,6 +98,7 @@ api.interceptors.response.use(
     const status = error?.response?.status
 
     if (status === 401) {
+      if (config) assertRequestUser(config)
       if (config && !config.skipAuthRefresh && !config.authRetry) {
         config.authRetry = true
         const outcome = await refreshAuthentication()
@@ -144,12 +146,24 @@ api.interceptors.response.use(
   }
 )
 
+// Check the principal each time credentials are selected, including dispatch
+// after a refresh. A cancelled request can be recovered by the original user.
+function assertRequestUser(config: ApiRequestConfig) {
+  if (
+    config.expectedUserId !== undefined &&
+    useAuthStore.getState().auth.user?.id !== config.expectedUserId
+  ) {
+    throw new axios.CanceledError('The active account changed')
+  }
+}
+
 api.interceptors.request.use(async (config) => {
   if (config.singleUseAuthorization || config.headers.has('X-Security-Proof')) {
     // Refresh before spending a proof/flow, never by replaying its request.
     config.skipAuthRefresh = true
     try {
       const headers = await getFreshAuthHeaders()
+      assertRequestUser(config)
       for (const [name, value] of Object.entries(headers)) {
         config.headers.set(name, value)
       }
@@ -158,6 +172,7 @@ api.interceptors.request.use(async (config) => {
     }
     return config
   }
+  assertRequestUser(config)
   const accessToken = useAuthStore.getState().auth.accessToken
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`

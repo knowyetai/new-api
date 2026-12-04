@@ -4932,6 +4932,7 @@
     "Payment page opened": "Đã mở trang thanh toán",
     "Payment QR code": "Mã QR thanh toán",
     "Payment received": "Đã nhận thanh toán",
+    "Payment received for order {{tradeNo}}.": "Đã nhận thanh toán cho đơn hàng {{tradeNo}}.",
     "Payment recovery is unavailable. Enable browser storage and retry.": "Không thể lưu thông tin khôi phục thanh toán. Hãy bật bộ nhớ trình duyệt và thử lại.",
     "Payment request failed": "Yêu cầu thanh toán thất bại",
     "Payment result is not confirmed. Check the original order before paying again.": "Chưa xác nhận kết quả thanh toán. Hãy kiểm tra đơn cũ trước khi thanh toán lại.",

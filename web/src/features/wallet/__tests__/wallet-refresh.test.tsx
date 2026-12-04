@@ -165,7 +165,9 @@ it.each([
     await act(() => vi.advanceTimersByTimeAsync(0))
 
     expect(screen.getByText(formatQuota(500000))).toBeVisible()
-    expect(sessionStorage.getItem(storageKey)).toContain('USR17SETTLED')
+    expect(localStorage.getItem(storageKey + ':USR17SETTLED')).toContain(
+      'USR17SETTLED'
+    )
     expect(screen.queryByText('Payment received')).not.toBeInTheDocument()
     expect(notify).not.toHaveBeenCalled()
 
@@ -181,52 +183,67 @@ it.each([
     }
     expect(screen.getByText(formatQuota(1000000))).toBeVisible()
     expect(useAuthStore.getState().auth.user?.quota).toBe(1000000)
-    expect(screen.getByText('Payment received')).toBeVisible()
-    expect(sessionStorage.getItem(storageKey)).toBeNull()
+    expect(
+      screen.getByText('Payment received for order USR17SETTLED.')
+    ).toBeVisible()
+    expect(localStorage.getItem(storageKey + ':USR17SETTLED')).toBeNull()
   }
 )
 
-it.each([true, false])('recovers the authenticated user’s saved order when the balance request fails (new top-ups enabled: %s)', async (enabled) => {
-  sessionStorage.setItem(
-    'new-api-lianlian:17',
-    JSON.stringify({
-      request_id: 'saved',
-      payment_method: 'alipay',
-      amount_cents: 1000,
-      trade_no: 'USR17SAVED',
-    })
-  )
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/user/self') throw new Error('wallet offline')
-    if (url === '/api/user/topup/info' && !enabled) return { data: { success: true, data: { enable_lianlian_topup: false, pay_methods: [] } } }
-    if (url.endsWith('/order/USR17SAVED')) {
-      return {
-        data: {
-          message: 'success',
-          data: { trade_no: 'USR17SAVED', status: 'pending' },
-        },
-      }
-    }
-    return walletResponse(url)
-  })
-  await act(async () => {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Wallet />
-      </QueryClientProvider>
+it.each([true, false])(
+  'recovers the authenticated user’s saved order when the balance request fails (new top-ups enabled: %s)',
+  async (enabled) => {
+    sessionStorage.setItem(
+      'new-api-lianlian:17',
+      JSON.stringify({
+        request_id: 'saved',
+        payment_method: 'alipay',
+        amount_cents: 1000,
+        trade_no: 'USR17SAVED',
+      })
     )
-  })
-  await act(() => vi.advanceTimersByTimeAsync(0))
-  expect(screen.getByRole('dialog', { name: 'Scan with Alipay' })).toBeVisible()
-  if (!enabled) {
-    expect(screen.queryByRole('button', { name: 'Pay now', hidden: true })).not.toBeInTheDocument()
-    expect(api.post).not.toHaveBeenCalled()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/user/self') throw new Error('wallet offline')
+      if (url === '/api/user/topup/info' && !enabled)
+        return {
+          data: {
+            success: true,
+            data: { enable_lianlian_topup: false, pay_methods: [] },
+          },
+        }
+      if (url.endsWith('/order/USR17SAVED')) {
+        return {
+          data: {
+            message: 'success',
+            data: { trade_no: 'USR17SAVED', status: 'pending' },
+          },
+        }
+      }
+      return walletResponse(url)
+    })
+    await act(async () => {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <Wallet />
+        </QueryClientProvider>
+      )
+    })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(
+      screen.getByRole('dialog', { name: 'Scan with Alipay' })
+    ).toBeVisible()
+    if (!enabled) {
+      expect(
+        screen.queryByRole('button', { name: 'Pay now', hidden: true })
+      ).not.toBeInTheDocument()
+      expect(api.post).not.toHaveBeenCalled()
+    }
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/user/lianlian/order/USR17SAVED',
+      expect.anything()
+    )
   }
-  expect(api.get).toHaveBeenCalledWith(
-    '/api/user/lianlian/order/USR17SAVED',
-    expect.anything()
-  )
-})
+)
 
 it('coalesces foreground reads, preserves the visible balance, and defers closed history', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
@@ -278,7 +295,10 @@ it('coalesces foreground reads, preserves the visible balance, and defers closed
 
 it('refreshes open history as soon as settlement is known while the balance endpoint is unavailable', async () => {
   const storageKey = 'new-api-lianlian-observations:v1:17'
-  sessionStorage.setItem(storageKey, JSON.stringify([{ trade_no: 'LATE', until: Date.now() + 60000 }]))
+  sessionStorage.setItem(
+    storageKey,
+    JSON.stringify([{ trade_no: 'LATE', until: Date.now() + 60000 }])
+  )
   let settled = false
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/self') {
@@ -286,15 +306,31 @@ it('refreshes open history as soon as settlement is known while the balance endp
       return { data: { success: true, data: { id: 17, quota: 500000 } } }
     }
     if (url.endsWith('/order/LATE')) {
-      return { data: { message: 'success', data: { trade_no: 'LATE', status: settled ? 'success' : 'pending' } } }
+      return {
+        data: {
+          message: 'success',
+          data: { trade_no: 'LATE', status: settled ? 'success' : 'pending' },
+        },
+      }
     }
     return walletResponse(url)
   })
-  await act(async () => render(<QueryClientProvider client={queryClient}><Wallet initialShowHistory /></QueryClientProvider>))
+  await act(async () =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Wallet initialShowHistory />
+      </QueryClientProvider>
+    )
+  )
   await act(() => vi.advanceTimersByTimeAsync(0))
   get.mockClear()
   settled = true
   await act(() => vi.advanceTimersByTimeAsync(30000))
-  expect(get.mock.calls.some(([url, config]) => url.includes('/topup/self?') && config?.disableDuplicate)).toBe(true)
-  expect(sessionStorage.getItem(storageKey)).toContain('LATE')
+  expect(
+    get.mock.calls.some(
+      ([url, config]) =>
+        url.includes('/topup/self?') && config?.disableDuplicate
+    )
+  ).toBe(true)
+  expect(localStorage.getItem(storageKey + ':LATE')).toContain('LATE')
 })

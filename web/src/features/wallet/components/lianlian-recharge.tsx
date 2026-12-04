@@ -34,6 +34,7 @@ import { PAYMENT_TYPES } from '../constants'
 import { useLianlianPayment } from '../hooks/use-lianlian-payment'
 import { LianlianPaymentError, quoteLianlianPayment } from '../lianlian-api'
 import {
+  type LianlianPaymentState,
   type LianlianRefresh,
   lianlianAmountSchema,
   maxLianlianAmountCents,
@@ -43,12 +44,98 @@ import { getPaymentIcon } from '../lib/ui'
 import { LianlianPaymentDialog } from './dialogs/lianlian-payment-dialog'
 
 interface Props {
+  enabled: boolean
   userId: number
   minAmountCents: number
   onRefresh: LianlianRefresh
 }
 
 export function LianlianRecharge(props: Props) {
+  const { t } = useTranslation()
+  const { state, payment } = useLianlianPayment(props.userId, props.onRefresh)
+  if (
+    !props.enabled &&
+    state.message === 'idle' &&
+    !state.previousSettlement &&
+    !state.hasIntent
+  )
+    return null
+  const messages = {
+    idle: '',
+    creating: t('Creating payment order...'),
+    confirming: t('Waiting for payment confirmation...'),
+    retry: t(
+      'Payment result is not confirmed. Check the original order before paying again.'
+    ),
+    cancelling: t('Cancelling payment...'),
+    cancel_retry: t(
+      'Cancellation is not confirmed. Retry to check the original order.'
+    ),
+    success: t('Payment received'),
+    cancelled: t(
+      'Payment closed. Any completed payment will still be credited.'
+    ),
+    expired: t('Payment expired. Please create a new order.'),
+    failed: t('Payment request failed'),
+    storage_error: t(
+      'Payment recovery is unavailable. Enable browser storage and retry.'
+    ),
+    id_error: t(
+      'Secure payment setup is unavailable in this browser. Please try another browser.'
+    ),
+  }
+  const message = state.error
+    ? getServerErrorMessage(state.error, messages[state.message])
+    : messages[state.message]
+  return (
+    <section
+      className='w-full max-w-lg space-y-5'
+      aria-label={t('Alipay top-up')}
+    >
+      {props.enabled && (
+        <LianlianCheckout
+          state={state}
+          minAmountCents={props.minAmountCents}
+          onPay={payment.start}
+        />
+      )}
+      {!state.open && message && (
+        <p role='status' aria-live='polite' className='text-sm'>
+          {message}
+        </p>
+      )}
+      {state.hasIntent && !state.open && state.message !== 'confirming' && (
+        <Button
+          variant='outline'
+          disabled={state.busy}
+          onClick={() => void payment.retry()}
+        >
+          {state.message === 'cancel_retry' || state.message === 'cancelling'
+            ? t('Retry cancellation')
+            : t('Retry')}
+        </Button>
+      )}
+      {state.previousSettlement && (
+        <p role='status' className='text-sm'>
+          {t('Payment received for order {{tradeNo}}.', {
+            tradeNo: state.previousSettlement,
+          })}
+        </p>
+      )}
+      <LianlianPaymentDialog
+        state={state}
+        message={message}
+        onCancel={payment.cancel}
+      />
+    </section>
+  )
+}
+
+function LianlianCheckout(props: {
+  state: LianlianPaymentState
+  minAmountCents: number
+  onPay: (amountCents: number) => Promise<void>
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const decimalSeparator = useMemo(
@@ -77,7 +164,6 @@ export function LianlianRecharge(props: Props) {
   const [quoteFailed, setQuoteFailed] = useState(false)
   const [quoteError, setQuoteError] = useState<unknown>(null)
   const [quoteAttempt, setQuoteAttempt] = useState(0)
-  const { state, payment } = useLianlianPayment(props.userId, props.onRefresh)
   const amountCents =
     selected === 'custom' ? parseCnyCents(custom, decimalSeparator) : selected
   const minimum = Math.max(1, props.minAmountCents)
@@ -101,7 +187,7 @@ export function LianlianRecharge(props: Props) {
     setQuote(null)
     setQuoteFailed(false)
     const timer = setTimeout(async () => {
-      if (!valid || amountCents === null || state.hasIntent) return
+      if (!valid || amountCents === null || props.state.hasIntent) return
       try {
         const payable = await quoteLianlianPayment(
           amountCents,
@@ -118,46 +204,16 @@ export function LianlianRecharge(props: Props) {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [amountCents, valid, state.hasIntent, quoteAttempt])
+  }, [amountCents, valid, props.state.hasIntent, quoteAttempt])
 
-  const messages = {
-    idle: '',
-    creating: t('Creating payment order...'),
-    confirming: t('Waiting for payment confirmation...'),
-    retry: t(
-      'Payment result is not confirmed. Check the original order before paying again.'
-    ),
-    cancelling: t('Cancelling payment...'),
-    cancel_retry: t(
-      'Cancellation is not confirmed. Retry to check the original order.'
-    ),
-    success: t('Payment received'),
-    cancelled: t(
-      'Payment closed. Any completed payment will still be credited.'
-    ),
-    expired: t('Payment expired. Please create a new order.'),
-    failed: t('Payment request failed'),
-    storage_error: t(
-      'Payment recovery is unavailable. Enable browser storage and retry.'
-    ),
-    id_error: t(
-      'Secure payment setup is unavailable in this browser. Please try another browser.'
-    ),
-  }
-  const message = state.error
-    ? getServerErrorMessage(state.error, messages[state.message])
-    : messages[state.message]
   const requiresAmountChange =
     quoteError instanceof LianlianPaymentError &&
     quoteError.requiresAmountChange
 
   return (
-    <section
-      className='w-full max-w-lg space-y-5'
-      aria-label={t('Alipay top-up')}
-    >
+    <>
       <fieldset
-        disabled={state.hasIntent || state.busy}
+        disabled={props.state.hasIntent || props.state.busy}
         className='min-w-0 space-y-3'
       >
         <legend
@@ -171,7 +227,7 @@ export function LianlianRecharge(props: Props) {
           variant='outline'
           spacing={2}
           className='w-full flex-wrap'
-          disabled={state.hasIntent || state.busy}
+          disabled={props.state.hasIntent || props.state.busy}
           value={[String(selected)]}
           onValueChange={(values) => {
             if (!values.length) return
@@ -221,7 +277,7 @@ export function LianlianRecharge(props: Props) {
           type='button'
           variant='outline'
           aria-pressed='true'
-          disabled={state.hasIntent}
+          disabled={props.state.hasIntent}
           className='border-primary bg-primary/5 h-16 w-full justify-start gap-3 rounded-xl px-4 text-base'
         >
           <span aria-hidden='true'>
@@ -234,7 +290,7 @@ export function LianlianRecharge(props: Props) {
         {t('Amount to pay:')}{' '}
         {readyQuote ? formatCNYAmount(readyQuote.payable / 100, locale) : '—'}
       </p>
-      {quoteFailed && !state.hasIntent && (
+      {quoteFailed && !props.state.hasIntent && (
         <div role='alert' className='flex flex-wrap items-center gap-2 text-sm'>
           {getServerErrorMessage(
             quoteError,
@@ -256,41 +312,20 @@ export function LianlianRecharge(props: Props) {
       <Button
         type='button'
         className='h-10 w-full'
-        disabled={!readyQuote || state.hasIntent || state.busy}
-        aria-busy={state.busy}
+        disabled={!readyQuote || props.state.hasIntent || props.state.busy}
+        aria-busy={props.state.busy}
         onClick={() => {
-          if (readyQuote) void payment.start(readyQuote.requested)
+          if (readyQuote) void props.onPay(readyQuote.requested)
         }}
       >
         {t('Pay now')}
       </Button>
-      {!state.open && (
-        <p role='status' aria-live='polite' className='text-sm'>
-          {message}
-        </p>
-      )}
-      {state.hasIntent && !state.open && state.message !== 'confirming' && (
-        <Button
-          variant='outline'
-          disabled={state.busy}
-          onClick={() => void payment.retry()}
-        >
-          {state.message === 'cancel_retry' || state.message === 'cancelling'
-            ? t('Retry cancellation')
-            : t('Retry')}
-        </Button>
-      )}
       <p className='text-muted-foreground text-xs'>
         {t(
           'Minimum top-up: {{amount}}. Your balance and order history update after payment.',
           { amount: formatCNYAmount(minimum / 100, locale) }
         )}
       </p>
-      <LianlianPaymentDialog
-        state={state}
-        message={message}
-        onCancel={payment.cancel}
-      />
-    </section>
+    </>
   )
 }

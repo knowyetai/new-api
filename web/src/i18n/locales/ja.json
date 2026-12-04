@@ -4932,6 +4932,7 @@
     "Payment page opened": "決済ページが開きました",
     "Payment QR code": "支払い用QRコード",
     "Payment received": "支払いが完了しました",
+    "Payment received for order {{tradeNo}}.": "注文 {{tradeNo}} の入金を確認しました。",
     "Payment recovery is unavailable. Enable browser storage and retry.": "支払いの復元情報を保存できません。ブラウザーのストレージを有効にして再試行してください。",
     "Payment request failed": "支払いリクエストが失敗しました",
     "Payment result is not confirmed. Check the original order before paying again.": "支払い結果が未確認です。再度支払う前に元の注文を確認してください。",

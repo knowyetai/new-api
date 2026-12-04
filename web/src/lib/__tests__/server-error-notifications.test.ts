@@ -278,7 +278,11 @@ it('handles circular error causes and prioritizes translated stable error codes'
   expect(notify).toHaveBeenCalledTimes(1)
 })
 
-it.each([[200, 1], [401, 1], [200, 2]])(
+it.each([
+  [200, 1],
+  [401, 1],
+  [200, 2],
+])(
   'only replays checkout for its initiating user after a 401 (refresh HTTP %i, user %i)',
   async (refreshStatus, refreshedUserId) => {
     window.history.replaceState({}, '', '/sign-in')
@@ -337,7 +341,10 @@ it.each([[200, 1], [401, 1], [200, 2]])(
       }
       expect(config.headers.get('Authorization')).toBe('Bearer fresh-access')
       return {
-        data: { message: 'success', data: { trade_no: 'ORDER', status: 'pending' } },
+        data: {
+          message: 'success',
+          data: { trade_no: 'ORDER', status: 'pending' },
+        },
         status: 200,
         statusText: 'OK',
         headers: {},
@@ -349,7 +356,15 @@ it.each([[200, 1], [401, 1], [200, 2]])(
     await client
       .fetchQuery({
         queryKey: ['refresh', refreshStatus],
-        queryFn: () => createLianlianPayment({ request_id: 'checkout', payment_method: 'alipay', amount_cents: 1000 }, 1),
+        queryFn: () =>
+          createLianlianPayment(
+            {
+              request_id: 'checkout',
+              payment_method: 'alipay',
+              amount_cents: 1000,
+            },
+            1
+          ),
         retry: false,
       })
       .catch(handleServerError)

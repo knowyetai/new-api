@@ -212,20 +212,23 @@ export async function quoteLianlianPayment(
 }
 
 export async function createLianlianPayment(
-  request: LianlianPaymentRequest
+  request: LianlianPaymentRequest,
+  expectedUserId: number
 ): Promise<LianlianOrder> {
   const response = await api.post<PaymentResponse>(`${prefix}/pay`, request, {
     timeout: paymentTimeout,
+    expectedUserId,
   })
   return paymentOrder(response.data, response.headers?.date)
 }
 
 export async function getLianlianOrder(
-  tradeNo: string
+  tradeNo: string,
+  expectedUserId: number
 ): Promise<LianlianOrder> {
   const response = await api.get<PaymentResponse>(
     `${prefix}/order/${encodeURIComponent(tradeNo)}`,
-    { timeout: paymentTimeout }
+    { timeout: paymentTimeout, expectedUserId }
   )
   const order = paymentOrder(response.data, response.headers?.date)
   if (order.trade_no !== tradeNo) throw new LianlianPaymentError()
@@ -233,13 +236,15 @@ export async function getLianlianOrder(
 }
 
 export async function cancelLianlianOrder(
-  tradeNo: string
+  tradeNo: string,
+  expectedUserId: number
 ): Promise<LianlianOrder> {
   const response = await api.post<PaymentResponse>(
     `${prefix}/order/${encodeURIComponent(tradeNo)}/cancel`,
     {},
     // Also allow the cancellation to finish when the document is unloading.
     {
+      expectedUserId,
       adapter: 'fetch',
       fetchOptions: { keepalive: true },
       timeout: paymentTimeout,

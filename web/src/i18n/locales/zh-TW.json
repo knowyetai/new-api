@@ -4932,6 +4932,7 @@
     "Payment page opened": "已打開支付頁面",
     "Payment QR code": "付款 QR 碼",
     "Payment received": "付款成功",
+    "Payment received for order {{tradeNo}}.": "訂單 {{tradeNo}} 已收款。",
     "Payment recovery is unavailable. Enable browser storage and retry.": "無法儲存付款復原資訊，請啟用瀏覽器儲存空間後重試。",
     "Payment request failed": "支付請求失敗",
     "Payment result is not confirmed. Check the original order before paying again.": "付款結果尚未確認，請先查詢原訂單結果，再發起新付款。",

@@ -4932,6 +4932,7 @@
     "Payment page opened": "Страница оплаты открыта",
     "Payment QR code": "QR-код для оплаты",
     "Payment received": "Оплата получена",
+    "Payment received for order {{tradeNo}}.": "Оплата заказа {{tradeNo}} получена.",
     "Payment recovery is unavailable. Enable browser storage and retry.": "Не удалось сохранить данные оплаты. Включите хранилище браузера и повторите попытку.",
     "Payment request failed": "Запрос на оплату не удался",
     "Payment result is not confirmed. Check the original order before paying again.": "Оплата не подтверждена. Проверьте исходный заказ перед повторной оплатой.",

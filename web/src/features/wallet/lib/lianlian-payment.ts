@@ -29,7 +29,7 @@ import {
   getLianlianRateLimit,
   LianlianPaymentError,
 } from '../lianlian-api'
-import type { LianlianOrder, LianlianPaymentRequest } from '../types'
+import type { LianlianOrder } from '../types'
 import { LianlianSettlementObserver } from './lianlian-settlement'
 
 // Preserve the portal's custom-amount limit. The server still validates the
@@ -55,10 +55,33 @@ export const lianlianAmountSchema = (decimalSeparator: string) =>
     }),
   })
 
-interface PaymentIntent extends LianlianPaymentRequest {
-  trade_no?: string
-  abandoned?: boolean
-  retryAt?: number
+const intentSchema = z.object({
+  request_id: z.string().regex(/^[!-~]{1,64}$/),
+  amount_cents: z.number().int().positive(),
+  payment_method: z.literal('alipay'),
+  trade_no: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,128}$/)
+    .optional(),
+  abandoned: z.boolean().optional().catch(undefined),
+  retryAt: z.number().int().optional().catch(undefined),
+  cancelRetryAt: z.number().int().optional().catch(undefined),
+})
+
+type PaymentIntent = z.infer<typeof intentSchema>
+
+function readPaymentIntent(
+  storage: Storage,
+  key: string
+): PaymentIntent | null {
+  const raw = storage.getItem(key)
+  if (!raw) return null
+  try {
+    return intentSchema.parse(JSON.parse(raw))
+  } catch {
+    storage.removeItem(key)
+    return null
+  }
 }
 
 export type LianlianRefresh = (
@@ -71,6 +94,7 @@ export interface LianlianPaymentState {
   open: boolean
   order: LianlianOrder | null
   error: unknown
+  previousSettlement: string | null
   message:
     | 'idle'
     | 'creating'
@@ -91,6 +115,7 @@ export interface LianlianPaymentState {
 export class LianlianPayment {
   private intent: PaymentIntent | null = null
   private active = false
+  private latestTradeNo: string | undefined
   private ownsIntent = false
   private epoch = 0
   private failures = 0
@@ -105,6 +130,7 @@ export class LianlianPayment {
     open: false,
     order: null,
     error: null,
+    previousSettlement: null,
     message: 'idle',
   }
 
@@ -112,12 +138,18 @@ export class LianlianPayment {
     private readonly userId: number,
     private readonly onRefresh: LianlianRefresh
   ) {
-    this.settlements = new LianlianSettlementObserver(userId, async () => {
-      await this.onRefresh('settlement')
-      if (this.active && !this.intent) {
-        this.update({ message: 'success', error: null })
+    this.settlements = new LianlianSettlementObserver(
+      userId,
+      async (tradeNo) => {
+        await this.onRefresh('settlement')
+        if (!this.active) return
+        if (tradeNo === this.latestTradeNo) {
+          this.update({ message: 'success', error: null })
+        } else {
+          this.update({ previousSettlement: tradeNo })
+        }
       }
-    })
+    )
   }
 
   subscribe = (listener: () => void) => {
@@ -138,15 +170,31 @@ export class LianlianPayment {
     return `new-api-lianlian:${this.userId}`
   }
 
+  private get abandonedPrefix() {
+    return `new-api-lianlian-abandoned:v1:${this.userId}:`
+  }
+
   private save(): boolean {
     try {
-      if (this.intent) {
-        const stored = JSON.parse(
-          sessionStorage.getItem(this.storageKey) || 'null'
-        ) as PaymentIntent | null
-        if (stored && stored.request_id !== this.intent.request_id) return false
-        sessionStorage.setItem(this.storageKey, JSON.stringify(this.intent))
+      const intent = this.intent
+      if (!intent) return true
+      const key = this.abandonedPrefix + intent.request_id
+      const other = readPaymentIntent(localStorage, key)
+      if (intent.abandoned) {
+        // A previous page can finish its create or receive a 429 after a new
+        // one has mounted. Preserve that knowledge across cancellation retries.
+        intent.trade_no ??= other?.trade_no
+        if (other?.cancelRetryAt) {
+          intent.cancelRetryAt = Math.max(
+            intent.cancelRetryAt ?? 0,
+            other.cancelRetryAt
+          )
+        }
+        localStorage.setItem(key, JSON.stringify(intent))
       }
+      const saved = readPaymentIntent(sessionStorage, this.storageKey)
+      if (saved && saved.request_id !== intent.request_id) return false
+      sessionStorage.setItem(this.storageKey, JSON.stringify(intent))
       return true
     } catch {
       return false
@@ -162,43 +210,46 @@ export class LianlianPayment {
       this.revalidate()
       return
     }
+    this.restore()
+  }
+
+  private restore(completedRequestId?: string) {
+    if (!this.active || this.intent) return
     try {
-      const saved = JSON.parse(
-        sessionStorage.getItem(this.storageKey) || 'null'
-      ) as PaymentIntent | null
+      let saved = completedRequestId
+        ? null
+        : readPaymentIntent(sessionStorage, this.storageKey)
+      if (saved) {
+        // A duplicate tab may hold a session snapshot from before abandonment.
+        const abandoned = readPaymentIntent(
+          localStorage,
+          this.abandonedPrefix + saved.request_id
+        )
+        if (abandoned?.abandoned && abandoned.request_id === saved.request_id)
+          saved = abandoned
+      } else {
+        for (const key of Object.keys(localStorage)) {
+          if (!key.startsWith(this.abandonedPrefix)) continue
+          const record = readPaymentIntent(localStorage, key)
+          if (
+            record?.abandoned &&
+            key === this.abandonedPrefix + record.request_id &&
+            record.request_id !== completedRequestId
+          ) {
+            saved = record
+            break
+          }
+        }
+      }
       if (!saved) return
-      if (
-        typeof saved.request_id !== 'string' ||
-        !/^[!-~]{1,64}$/.test(saved.request_id) ||
-        !Number.isSafeInteger(saved.amount_cents) ||
-        saved.amount_cents < 1 ||
-        saved.payment_method !== 'alipay' ||
-        (saved.trade_no !== undefined &&
-          (typeof saved.trade_no !== 'string' ||
-            !/^[a-zA-Z0-9_-]{1,128}$/.test(saved.trade_no)))
-      ) {
-        sessionStorage.removeItem(this.storageKey)
-        return
-      }
-      // Duplicating a tab copies sessionStorage. Only the creating tab may
-      // automatically cancel a live order when leaving the page.
+      // A duplicate tab gets a copy of sessionStorage, not ownership.
       this.ownsIntent = false
-      this.intent = {
-        ...saved,
-        abandoned: saved.abandoned === true,
-        retryAt: Number.isSafeInteger(saved.retryAt)
-          ? saved.retryAt
-          : undefined,
-      }
-      this.update({ open: !this.intent.abandoned })
+      this.intent = saved
+      this.latestTradeNo = saved.trade_no
+      this.update({ open: !saved.abandoned, order: null, error: null })
       void this.retry()
     } catch {
-      // Corrupted recovery data must not permanently prevent a new payment.
-      try {
-        sessionStorage.removeItem(this.storageKey)
-      } catch {
-        /* An unavailable store is reported before attempting payment. */
-      }
+      /* An unavailable store is reported before attempting payment. */
     }
   }
 
@@ -272,16 +323,26 @@ export class LianlianPayment {
     } catch {
       /* A later visit can confirm the already completed order again. */
     }
+    if (this.intent?.abandoned) {
+      try {
+        localStorage.removeItem(this.abandonedPrefix + this.intent.request_id)
+      } catch {
+        /* A later visit can confirm the terminal order again. */
+      }
+    }
+    const completed = this.intent?.request_id
     this.intent = null
     this.update({ busy: false, open: false, order: null, message: status })
     if (this.active && status !== 'success' && status !== 'confirming') {
       void this.onRefresh('revalidate').catch(() => {})
     }
+    if (this.active && completed) queueMicrotask(() => this.restore(completed))
   }
 
   start = async (amountCents: number) => {
     if (!this.active || this.intent || this.state.busy) return
-    this.update({ error: null })
+    this.latestTradeNo = undefined
+    this.update({ error: null, previousSettlement: null })
     try {
       if (typeof globalThis.crypto?.getRandomValues !== 'function') {
         this.update({ message: 'id_error' })
@@ -320,12 +381,16 @@ export class LianlianPayment {
       message: target.abandoned ? 'cancelling' : 'creating',
     })
     try {
-      const order = await createLianlianPayment({
-        amount_cents: target.amount_cents,
-        payment_method: target.payment_method,
-        request_id: target.request_id,
-      })
+      const order = await createLianlianPayment(
+        {
+          amount_cents: target.amount_cents,
+          payment_method: target.payment_method,
+          request_id: target.request_id,
+        },
+        this.userId
+      )
       if (this.intent !== target) return
+      this.latestTradeNo = order.trade_no
       target.trade_no = order.trade_no
       this.save()
       if (order.status === 'success') this.finish('success')
@@ -378,11 +443,19 @@ export class LianlianPayment {
       this.finish('confirming')
       return
     }
+    const previous = this.state.order
+    let qrDeadline = order.qrDeadline
+    if (
+      previous?.trade_no === order.trade_no &&
+      previous.qrDeadline !== undefined
+    ) {
+      qrDeadline = Math.min(
+        previous.qrDeadline,
+        qrDeadline ?? previous.qrDeadline
+      )
+    }
     this.update({
-      order: {
-        ...order,
-        qrDeadline: order.qrDeadline ?? this.state.order?.qrDeadline,
-      },
+      order: { ...order, qrDeadline },
       message: 'confirming',
     })
   }
@@ -394,7 +467,7 @@ export class LianlianPayment {
     this.statusRead = read
     this.update({ busy: true })
     try {
-      const order = await getLianlianOrder(target.trade_no)
+      const order = await getLianlianOrder(target.trade_no, this.userId)
       if (this.intent !== target || this.statusRead !== read) return
       if (order.status === 'success') this.finish('success')
       else if (target.abandoned) await this.cancelOrder(target)
@@ -447,29 +520,34 @@ export class LianlianPayment {
 
   private async cancelOrder(target: PaymentIntent) {
     if (!target.trade_no) return
-    try {
-      await cancelLianlianOrder(target.trade_no)
-      if (this.intent === target) this.finish('cancelled')
-    } catch {
-      // Payment may have won the race with cancellation.
+    if (!target.cancelRetryAt || Date.now() >= target.cancelRetryAt) {
       try {
-        const order = await getLianlianOrder(target.trade_no)
+        await cancelLianlianOrder(target.trade_no, this.userId)
+        if (this.intent === target) this.finish('cancelled')
+        return
+      } catch (error) {
         if (this.intent !== target) return
-        if (
-          ['success', 'cancelled', 'expired', 'failed'].includes(order.status)
-        ) {
-          this.finish(
-            order.status as 'success' | 'cancelled' | 'expired' | 'failed'
-          )
-          return
+        const limit = getLianlianRateLimit(error)
+        if (limit?.retryAt) {
+          target.cancelRetryAt = limit.retryAt
+          this.save()
         }
-      } catch {
-        /* Keep the intent until the outcome can be confirmed. */
       }
-      if (this.intent === target) {
-        this.failures++
-        this.update({ message: 'cancel_retry' })
+    }
+    // Status is independently available during the cancellation cooldown.
+    try {
+      const order = await getLianlianOrder(target.trade_no, this.userId)
+      if (this.intent !== target) return
+      if (order.status !== 'pending' && order.status !== 'create_unknown') {
+        this.finish(order.status)
+        return
       }
+    } catch {
+      /* Keep the intent until the outcome can be confirmed. */
+    }
+    if (this.intent === target) {
+      this.failures++
+      this.update({ message: 'cancel_retry' })
     }
   }
 

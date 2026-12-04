@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CanceledError } from 'axios'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -64,8 +65,13 @@ interface WalletProps {
 }
 
 export function Wallet(props: WalletProps) {
-  const { t } = useTranslation()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  return <UserWallet key={userId} {...props} userId={userId} />
+}
+
+function UserWallet(props: WalletProps & { userId?: number }) {
+  const { userId } = props
+  const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
   const [topupAmount, setTopupAmount] = useState(0)
@@ -120,27 +126,42 @@ export function Wallet(props: WalletProps) {
   const walletRead = useRef(0)
   const appliedWalletRead = useRef(0)
   const pendingWalletReads = useRef(0)
-  const refreshUser = useCallback(async (fresh: boolean) => {
-    if (!fresh && pendingWalletReads.current > 0) return
-    pendingWalletReads.current++
-    const read = ++walletRead.current
-    try {
-      const response = await getSelf({
-        disableDuplicate: fresh,
-        timeout: 30_000,
-      })
-      if (!response.success || !response.data) {
-        throw createServerError(response)
+  const refreshUser = useCallback(
+    async (fresh: boolean) => {
+      if (!fresh && pendingWalletReads.current > 0) return
+      pendingWalletReads.current++
+      const read = ++walletRead.current
+      try {
+        const response = await getSelf({
+          disableDuplicate: fresh,
+          timeout: 30_000,
+        })
+        if (!response.success || !response.data) {
+          throw createServerError(response)
+        }
+        const auth = useAuthStore.getState().auth
+        if (
+          !auth.user ||
+          auth.user.id !== userId ||
+          response.data.id !== userId
+        ) {
+          throw new CanceledError('The wallet account changed')
+        }
+        if (read > appliedWalletRead.current) {
+          appliedWalletRead.current = read
+          const wallet = response.data as UserWalletData
+          setUser(wallet)
+          if (auth.user.quota !== wallet.quota) {
+            auth.setUser({ ...auth.user, quota: wallet.quota })
+          }
+        }
+      } finally {
+        pendingWalletReads.current--
+        if (read === walletRead.current) setUserLoading(false)
       }
-      if (read > appliedWalletRead.current) {
-        appliedWalletRead.current = read
-        setUser(response.data as UserWalletData)
-      }
-    } finally {
-      pendingWalletReads.current--
-      if (read === walletRead.current) setUserLoading(false)
-    }
-  }, [])
+    },
+    [userId]
+  )
 
   const fetchUser = useCallback(
     async (fresh = true) => {
@@ -161,8 +182,8 @@ export function Wallet(props: WalletProps) {
         return
       }
       // Keep settlement recovery until a post-payment balance read succeeds.
-      await refreshUser(true)
       setBillingVersion((version) => version + 1)
+      await refreshUser(true)
     },
     [refreshUser]
   )

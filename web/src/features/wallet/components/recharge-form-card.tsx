@@ -227,17 +227,18 @@ export function RechargeFormCard({
       }
       contentClassName='space-y-4 sm:space-y-6'
     >
+      {userId && onLianlianRefresh && (
+        <LianlianRecharge
+          key={userId}
+          enabled={!!hasLianlian}
+          userId={userId}
+          minAmountCents={Number(topupInfo?.lianlian_min_topup) || 1}
+          onRefresh={onLianlianRefresh}
+        />
+      )}
       {/* Online Topup Section */}
       {hasAnyTopup ? (
-        <div className='space-y-4 sm:space-y-6'>
-          {hasLianlian && userId && onLianlianRefresh && (
-            <LianlianRecharge
-              key={userId}
-              userId={userId}
-              minAmountCents={Number(topupInfo?.lianlian_min_topup) || 1}
-              onRefresh={onLianlianRefresh}
-            />
-          )}
+        <div className='space-y-4 empty:hidden sm:space-y-6'>
           {hasConfigurableTopup && (
             <>
               {presetAmounts.length > 0 && (
