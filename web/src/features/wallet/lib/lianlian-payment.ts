@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isAxiosError } from 'axios'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
 
 import {
   cancelLianlianOrder,
@@ -56,7 +58,12 @@ export const lianlianAmountSchema = (decimalSeparator: string) =>
 interface PaymentIntent extends LianlianPaymentRequest {
   trade_no?: string
   abandoned?: boolean
+  retryAfter?: number
 }
+
+export type LianlianRefresh = (
+  reason: 'settlement' | 'revalidate'
+) => Promise<void>
 
 export interface LianlianPaymentState {
   hasIntent: boolean
@@ -87,6 +94,7 @@ export class LianlianPayment {
   private ownsIntent = false
   private epoch = 0
   private failures = 0
+  private lastForegroundRefresh = -Infinity
   private statusRead: symbol | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private readonly settlements: LianlianSettlementObserver
@@ -102,10 +110,10 @@ export class LianlianPayment {
 
   constructor(
     private readonly userId: number,
-    private readonly onRefresh: () => Promise<void>
+    private readonly onRefresh: LianlianRefresh
   ) {
     this.settlements = new LianlianSettlementObserver(userId, async () => {
-      await this.onRefresh()
+      await this.onRefresh('settlement')
       if (this.active && !this.intent) {
         this.update({ message: 'success', error: null })
       }
@@ -175,7 +183,13 @@ export class LianlianPayment {
       // Duplicating a tab copies sessionStorage. Only the creating tab may
       // automatically cancel a live order when leaving the page.
       this.ownsIntent = false
-      this.intent = { ...saved, abandoned: saved.abandoned === true }
+      this.intent = {
+        ...saved,
+        abandoned: saved.abandoned === true,
+        retryAfter: Number.isSafeInteger(saved.retryAfter)
+          ? saved.retryAfter
+          : undefined,
+      }
       this.update({ open: !this.intent.abandoned })
       void this.retry()
     } catch {
@@ -207,7 +221,11 @@ export class LianlianPayment {
     if (!this.active || document.visibilityState === 'hidden') return
     this.settlements.connect()
     void this.retry()
-    void this.onRefresh().catch(() => {})
+    const now = performance.now()
+    // Browsers often dispatch visibilitychange and focus for the same return.
+    if (now - this.lastForegroundRefresh < 300) return
+    this.lastForegroundRefresh = now
+    void this.onRefresh('revalidate').catch(() => {})
   }
 
   private stop() {
@@ -218,9 +236,14 @@ export class LianlianPayment {
   private schedule() {
     this.stop()
     if (!this.active || !this.intent) return
+    const backoff = Math.min(
+      30000,
+      2500 * 2 ** Math.min(Math.max(this.failures - 1, 0), 4)
+    )
+    const wait = (this.intent.retryAfter ?? 0) - Date.now()
     this.timer = setTimeout(
       () => void this.retry(),
-      Math.min(30000, 2500 * 2 ** Math.min(Math.max(this.failures - 1, 0), 4))
+      Math.min(2_147_483_647, Math.max(wait, backoff))
     )
   }
 
@@ -252,7 +275,7 @@ export class LianlianPayment {
     this.intent = null
     this.update({ busy: false, open: false, order: null, message: status })
     if (this.active && status !== 'success' && status !== 'confirming') {
-      void this.onRefresh().catch(() => {})
+      void this.onRefresh('revalidate').catch(() => {})
     }
   }
 
@@ -281,12 +304,17 @@ export class LianlianPayment {
     this.ownsIntent = true
     this.failures = 0
     this.update({ open: true, order: null })
-    await this.create()
+    await this.create(true)
   }
 
-  private async create() {
+  private async create(firstAttempt = false) {
     const target = this.intent
     if (!target || this.state.busy) return
+    if (target.retryAfter && target.retryAfter > Date.now()) {
+      this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })
+      this.schedule()
+      return
+    }
     this.update({
       busy: true,
       message: target.abandoned ? 'cancelling' : 'creating',
@@ -305,13 +333,36 @@ export class LianlianPayment {
       else this.acceptOrder(order)
     } catch (error) {
       if (this.intent !== target) return
-      if (error instanceof LianlianPaymentError && error.definitive) {
+      const limited = isAxiosError(error) && error.response?.status === 429
+      if (
+        (limited && firstAttempt) ||
+        (error instanceof LianlianPaymentError && error.definitive)
+      ) {
         this.finish('failed')
         if (this.active) {
-          this.update({ error })
-          handleServerError(error)
+          const reason = limited
+            ? createServerError({
+                message_key: 'Too many requests',
+                cause: error,
+              })
+            : error
+          this.update({ error: reason })
+          handleServerError(reason)
         }
       } else {
+        if (limited) {
+          // A rejected replay says nothing about the previous attempt.
+          const header = String(
+            error.response?.headers?.['retry-after'] ?? ''
+          ).trim()
+          const retryAfter = /^\d+$/.test(header)
+            ? Date.now() + Number(header) * 1000
+            : Date.parse(header)
+          if (Number.isSafeInteger(retryAfter) && retryAfter > Date.now()) {
+            target.retryAfter = retryAfter
+            this.save()
+          }
+        }
         this.failures++
         this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })
       }
@@ -336,7 +387,10 @@ export class LianlianPayment {
       return
     }
     this.update({
-      order,
+      order: {
+        ...order,
+        qrDeadline: order.qrDeadline ?? this.state.order?.qrDeadline,
+      },
       message: 'confirming',
     })
   }

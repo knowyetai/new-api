@@ -34,16 +34,17 @@ export class LianlianPaymentError extends Error {
         ? response.data
         : response?.message || ''
     const reasonKey =
-      response?.message_key || rejectionMessageKeys[reason] || reason
+      response?.message_key || legacyMessageKeys[reason] || reason
     // This legacy API puts the actionable reason in data, not message.
     // Retain the original response in the cause chain for shared handling.
     const origin = createServerError(
       {
         ...response,
         message: reason || response?.message,
-        message_key: rejectedReasons.has(reasonKey)
-          ? reasonKey
-          : response?.message_key,
+        message_key:
+          response?.message_key ||
+          legacyMessageKeys[reason] ||
+          (rejectedReasons.has(reasonKey) ? reasonKey : undefined),
         cause: response,
       },
       'Payment request failed'
@@ -81,6 +82,8 @@ const amountRejections = new Set([
 ])
 
 const rejectionMessageKeys: Record<string, string> = {
+  获取用户分组失败: 'Failed to get the user group',
+  用户不存在: 'User does not exist',
   支付服务暂时不可用: 'Payment service is temporarily unavailable.',
   充值服务未启用:
     'Online payment is not enabled. Please contact the administrator.',
@@ -97,6 +100,17 @@ const rejectedReasons = new Set([
   ...Object.values(rejectionMessageKeys),
   ...amountRejections,
 ])
+
+// A failed order lookup/write can leave creation unresolved. Translate its
+// message without treating it as proof that the request can be discarded.
+const legacyMessageKeys: Record<string, string> = {
+  ...rejectionMessageKeys,
+  创建订单失败: 'Failed to create order',
+  订单不存在: 'Order not found.',
+  '订单已过期，请重新创建订单': 'Payment expired. Please create a new order.',
+  当前订单状态不可取消: 'This order cannot be cancelled in its current state.',
+  取消订单失败: 'Failed to cancel the order.',
+}
 
 interface PaymentResponse {
   message?: string
@@ -144,19 +158,26 @@ function paymentOrder(
     order.expires_at ?? (order.create_time && order.create_time + 900)
   const serverTime = Date.parse(serverDate ?? '')
   const qrDeadline =
-    expiresAt && Number.isFinite(serverTime)
+    typeof expiresAt === 'number' &&
+    Number.isFinite(expiresAt) &&
+    Number.isFinite(serverTime)
       ? performance.now() + (expiresAt * 1000 - serverTime)
       : undefined
   return { ...order, qrDeadline }
 }
 
 export async function quoteLianlianPayment(
-  amountCents: number
+  amountCents: number,
+  signal: AbortSignal
 ): Promise<number> {
-  const response = await api.post<PaymentResponse>(`${prefix}/amount`, {
-    amount_cents: amountCents,
-    payment_method: 'alipay',
-  })
+  const response = await api.post<PaymentResponse>(
+    `${prefix}/amount`,
+    {
+      amount_cents: amountCents,
+      payment_method: 'alipay',
+    },
+    { timeout: paymentTimeout, signal }
+  )
   const data = paymentData(response.data)
   if (
     data.amount_unit !== 'CNY_CENT' ||

@@ -21,6 +21,16 @@ For commercial licensing, please contact support@quantumnous.com
 export const STATIC_I18N_KEYS = [
   // Legacy LianLian API error reasons normalized by the wallet adapter.
   'LianLian rejected the payment order.',
+  'The payment request ID is invalid.',
+  'The idempotency key does not match the payment request ID.',
+  'This request ID was already used for a different top-up order.',
+  'Failed to get the user group',
+  'User does not exist',
+  'Failed to create order',
+  'Order not found.',
+  'This order cannot be cancelled in its current state.',
+  'Failed to cancel the order.',
+  'Too many requests',
   'Payment service is temporarily unavailable.',
   'Online payment is not enabled. Please contact the administrator.',
   'Invalid parameters',

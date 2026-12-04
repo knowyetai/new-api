@@ -24,34 +24,45 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { useBillingHistory } from '../use-billing-history'
 
-it.each([1, 10])('fetches post-settlement history while role %i has a pending history read', async (role) => {
-  useAuthStore.getState().auth.setUser({ id: 17, username: 'payer', role })
-  const original = api.defaults.adapter
-  let finish!: () => void
-  const pending = new Promise<void>((resolve) => { finish = resolve })
-  let settled = false
-  api.defaults.adapter = vi.fn(async (config) => {
-    const status = settled ? 'success' : 'pending'
-    if (!settled) await pending
-    return {
-      config, headers: {}, status: 200, statusText: 'OK',
-      data: { success: true, data: { items: [{ trade_no: 'USR17', status }], total: 1 } },
+it.each([1, 10])(
+  'fetches post-settlement history while role %i has a pending history read',
+  async (role) => {
+    useAuthStore.getState().auth.setUser({ id: 17, username: 'payer', role })
+    const original = api.defaults.adapter
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    let settled = false
+    api.defaults.adapter = vi.fn(async (config) => {
+      const status = settled ? 'success' : 'pending'
+      if (!settled) await pending
+      return {
+        config,
+        headers: {},
+        status: 200,
+        statusText: 'OK',
+        data: {
+          success: true,
+          data: { items: [{ trade_no: 'USR17', status }], total: 1 },
+        },
+      }
+    })
+    try {
+      const { result, rerender, unmount } = renderHook(
+        ({ version }) => useBillingHistory({ refreshVersion: version }),
+        { initialProps: { version: 0 } }
+      )
+      await act(async () => {})
+      settled = true
+      await act(async () => rerender({ version: 1 }))
+      await act(async () => finish())
+      expect(result.current.records[0]?.status).toBe('success')
+      unmount()
+    } finally {
+      finish()
+      api.defaults.adapter = original
+      useAuthStore.getState().auth.reset()
     }
-  })
-  try {
-    const { result, rerender, unmount } = renderHook(
-      ({ version }) => useBillingHistory({ refreshVersion: version }),
-      { initialProps: { version: 0 } }
-    )
-    await act(async () => {})
-    settled = true
-    await act(async () => rerender({ version: 1 }))
-    await act(async () => finish())
-    expect(result.current.records[0]?.status).toBe('success')
-    unmount()
-  } finally {
-    finish()
-    api.defaults.adapter = original
-    useAuthStore.getState().auth.reset()
   }
-})
+)

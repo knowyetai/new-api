@@ -18,12 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
-import { LianlianPayment } from '../lib/lianlian-payment'
+import { LianlianPayment, type LianlianRefresh } from '../lib/lianlian-payment'
 
-export function useLianlianPayment(
-  userId: number,
-  onRefresh: () => Promise<void>
-) {
+export function useLianlianPayment(userId: number, onRefresh: LianlianRefresh) {
   const payment = useMemo(
     () => new LianlianPayment(userId, onRefresh),
     [userId, onRefresh]

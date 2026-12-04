@@ -34,6 +34,7 @@ import { PAYMENT_TYPES } from '../constants'
 import { useLianlianPayment } from '../hooks/use-lianlian-payment'
 import { LianlianPaymentError, quoteLianlianPayment } from '../lianlian-api'
 import {
+  type LianlianRefresh,
   lianlianAmountSchema,
   maxLianlianAmountCents,
   parseCnyCents,
@@ -44,7 +45,7 @@ import { LianlianPaymentDialog } from './dialogs/lianlian-payment-dialog'
 interface Props {
   userId: number
   minAmountCents: number
-  onRefresh: () => Promise<void>
+  onRefresh: LianlianRefresh
 }
 
 export function LianlianRecharge(props: Props) {
@@ -96,20 +97,24 @@ export function LianlianRecharge(props: Props) {
   })
 
   useEffect(() => {
-    let current = true
+    const controller = new AbortController()
     setQuote(null)
     setQuoteFailed(false)
     const timer = setTimeout(async () => {
       if (!valid || amountCents === null || state.hasIntent) return
       try {
-        const payable = await quoteLianlianPayment(amountCents)
-        if (current) setQuote({ requested: amountCents, payable })
+        const payable = await quoteLianlianPayment(
+          amountCents,
+          controller.signal
+        )
+        if (!controller.signal.aborted)
+          setQuote({ requested: amountCents, payable })
       } catch (error) {
-        if (current) reportQuoteError(error)
+        if (!controller.signal.aborted) reportQuoteError(error)
       }
     }, 300)
     return () => {
-      current = false
+      controller.abort()
       clearTimeout(timer)
     }
   }, [amountCents, valid, state.hasIntent, quoteAttempt])

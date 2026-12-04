@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CatchBoundary } from '@tanstack/react-router'
 import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -32,6 +33,11 @@ interface Props {
   state: LianlianPaymentState
   message: string
   onCancel: () => Promise<void>
+}
+
+function PaymentQrError() {
+  const { t } = useTranslation()
+  return <p role='alert'>{t('Unable to display the payment QR code.')}</p>
 }
 
 export function LianlianPaymentDialog(props: Props) {
@@ -57,7 +63,8 @@ export function LianlianPaymentDialog(props: Props) {
     order.qr_code.trim() !== '' &&
     Number.isSafeInteger(order.payable_amount_cents) &&
     (order.payable_amount_cents || 0) > 0 &&
-    seconds !== 0
+    seconds !== undefined &&
+    seconds > 0
 
   return (
     <Dialog
@@ -97,22 +104,26 @@ export function LianlianPaymentDialog(props: Props) {
           <p className='text-2xl font-semibold'>
             {formatCNYAmount((order.payable_amount_cents ?? 0) / 100, locale)}
           </p>
-          <div className='rounded-lg bg-white p-4'>
-            <QRCodeSVG
-              value={order.qr_code ?? ''}
-              size={220}
-              marginSize={2}
-              title={t('Payment QR code')}
-              className='h-auto max-w-full'
-            />
-          </div>
-          {seconds !== undefined && (
+          <CatchBoundary
+            getResetKey={() => order.qr_code ?? ''}
+            errorComponent={PaymentQrError}
+          >
+            <div className='rounded-lg bg-white p-4'>
+              <QRCodeSVG
+                value={order.qr_code ?? ''}
+                size={220}
+                marginSize={2}
+                title={t('Payment QR code')}
+                className='h-auto max-w-full'
+              />
+            </div>
+
             <p className='text-muted-foreground text-sm'>
               {t('QR code expires in {{time}}', {
                 time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
               })}
             </p>
-          )}
+          </CatchBoundary>
         </>
       )}
       <p role='status' aria-live='polite' className='text-sm'>

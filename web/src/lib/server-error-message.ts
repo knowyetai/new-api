@@ -23,6 +23,11 @@ import i18next from 'i18next'
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
 const serverErrorMessageKeys = {
+  LIANLIAN_REQUEST_ID_INVALID: 'The payment request ID is invalid.',
+  LIANLIAN_IDEMPOTENCY_KEY_MISMATCH:
+    'The idempotency key does not match the payment request ID.',
+  LIANLIAN_IDEMPOTENCY_CONFLICT:
+    'This request ID was already used for a different top-up order.',
   LIANLIAN_ORDER_REJECTED: 'LianLian rejected the payment order.',
   TEAM_UNAVAILABLE: 'TEAM_UNAVAILABLE',
   TEAM_INVALID_REQUEST: 'TEAM_INVALID_REQUEST',

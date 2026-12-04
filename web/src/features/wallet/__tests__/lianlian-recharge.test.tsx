@@ -180,10 +180,14 @@ it('accepts custom cents and quotes the exact amount without fetching quota conf
     fireEvent.change(input, { target: { value: '0.01' } })
   })
   await tick()
-  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/amount', {
-    amount_cents: 1,
-    payment_method: 'alipay',
-  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/amount',
+    {
+      amount_cents: 1,
+      payment_method: 'alipay',
+    },
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
   expect(api.get).not.toHaveBeenCalled()
 })
@@ -643,7 +647,13 @@ it.each([
     const view = mount()
     await tick()
     vi.mocked(api.post).mockResolvedValueOnce({
-      data: { message: 'error', ...response },
+      data: {
+        message: 'error',
+        data: response.data,
+        code: response.code,
+        message_key: response.message_key,
+        message_params: response.message_params,
+      },
     })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
@@ -1104,10 +1114,14 @@ it('accepts the current locale decimal separator but rejects grouping and excess
     )
     await tick()
     expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
-    expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/amount', {
-      amount_cents: 50,
-      payment_method: 'alipay',
-    })
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/user/lianlian/amount',
+      {
+        amount_cents: 50,
+        payment_method: 'alipay',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
   }
 })
 
@@ -1183,7 +1197,6 @@ it('counts down a payable QR using server time on a device with a fast clock', a
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
 })
 
-
 it('releases a first attempt rejected by the rate limiter without replaying payment', async () => {
   mount()
   await tick()
@@ -1191,12 +1204,16 @@ it('releases a first attempt rejected by the rate limiter without replaying paym
     isAxiosError: true,
     response: { status: 429, headers: { 'retry-after': '60' } },
   })
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
   expect(screen.getByRole('status')).toHaveTextContent('Too many requests')
   expect(screen.getByRole('button', { name: '¥20' })).toBeEnabled()
   expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
   await tick(61000)
-  expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))).toHaveLength(1)
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  ).toHaveLength(1)
 })
 
 it('honors Retry-After when closing and restoring an uncertain payment', async () => {
@@ -1208,15 +1225,20 @@ it('honors Retry-After when closing and restoring an uncertain payment', async (
       isAxiosError: true,
       response: { status: 429, headers: { 'retry-after': '60' } },
     })
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
   await tick(2500)
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  )
   view.unmount()
   await tick(0)
   mount()
   await act(async () => window.dispatchEvent(new Event('online')))
   await tick(59999)
-  const payments = () => vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  const payments = () =>
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
   expect(payments()).toHaveLength(2)
   await tick(1)
   expect(payments()).toHaveLength(3)
@@ -1225,24 +1247,32 @@ it('honors Retry-After when closing and restoring an uncertain payment', async (
 })
 
 it('offers Retry after a stalled quote reaches its request timeout', async () => {
-  vi.mocked(api.post).mockImplementationOnce((_url, _data, config) =>
-    new Promise((_resolve, reject) => {
-      if (config?.timeout) setTimeout(() => reject(new Error('quote timed out')), config.timeout)
-    })
+  vi.mocked(api.post).mockImplementationOnce(
+    (_url, _data, config) =>
+      new Promise((_resolve, reject) => {
+        if (config?.timeout)
+          setTimeout(() => reject(new Error('quote timed out')), config.timeout)
+      })
   )
   mount()
   await tick(30300)
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  )
   await tick()
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
 })
 
 it('translates a group lookup failure and lets the user retry the quote', async () => {
-  vi.mocked(api.post).mockResolvedValueOnce({ data: { message: 'error', data: '获取用户分组失败' } })
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: { message: 'error', data: '获取用户分组失败' },
+  })
   mount()
   await tick()
-  expect(screen.getByRole('alert')).toHaveTextContent('Failed to get the user group')
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Failed to get the user group'
+  )
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
 })
 
@@ -1250,18 +1280,28 @@ it('keeps the order controls available when the provider QR payload exceeds enco
   order.qr_code = 'x'.repeat(4000)
   mount()
   await tick()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
-  expect(screen.getByRole('alert')).toHaveTextContent('Unable to display the payment QR code.')
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Unable to display the payment QR code.'
+  )
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  )
   expect(screen.getByRole('status')).toHaveTextContent('Payment closed.')
 })
 
 it('hides the QR when its validity cannot be confirmed without a server clock', async () => {
   mount()
   await tick()
-  vi.mocked(api.post).mockResolvedValueOnce({ data: { message: 'success', data: order } })
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: { message: 'success', data: order },
+  })
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
   await tick(2500)
   expect(screen.getByTitle('Payment QR code')).toBeVisible()
@@ -1271,8 +1311,12 @@ it('preserves the confirmed QR deadline across a status response without Date', 
   order.expires_at = Math.floor(serverNow() / 1000) + 4
   mount()
   await tick()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
-  vi.mocked(api.get).mockResolvedValue({ data: { message: 'success', data: order } })
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
+  vi.mocked(api.get).mockResolvedValue({
+    data: { message: 'success', data: order },
+  })
   await tick(2500)
   expect(screen.getByTitle('Payment QR code')).toBeVisible()
   await tick(1500)

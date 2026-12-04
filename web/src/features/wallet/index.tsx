@@ -25,6 +25,7 @@ import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -49,6 +50,7 @@ import {
   getMinTopupAmount,
   dispatchSelectedPayment,
 } from './lib'
+import type { LianlianRefresh } from './lib/lianlian-payment'
 import type {
   UserWalletData,
   PaymentMethod,
@@ -63,6 +65,7 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
   const [topupAmount, setTopupAmount] = useState(0)
@@ -77,6 +80,7 @@ export function Wallet(props: WalletProps) {
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [billingVersion, setBillingVersion] = useState(0)
+  const [revalidationVersion, setRevalidationVersion] = useState(0)
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -115,12 +119,14 @@ export function Wallet(props: WalletProps) {
   // A focus read can finish after a newer, post-settlement wallet read.
   const walletRead = useRef(0)
   const appliedWalletRead = useRef(0)
-  const refreshUser = useCallback(async () => {
+  const pendingWalletReads = useRef(0)
+  const refreshUser = useCallback(async (fresh: boolean) => {
+    if (!fresh && pendingWalletReads.current > 0) return
+    pendingWalletReads.current++
     const read = ++walletRead.current
     try {
-      setUserLoading(true)
       const response = await getSelf({
-        disableDuplicate: true,
+        disableDuplicate: fresh,
         timeout: 30_000,
       })
       if (!response.success || !response.data) {
@@ -131,26 +137,38 @@ export function Wallet(props: WalletProps) {
         setUser(response.data as UserWalletData)
       }
     } finally {
+      pendingWalletReads.current--
       if (read === walletRead.current) setUserLoading(false)
     }
   }, [])
 
-  const fetchUser = useCallback(async () => {
-    try {
-      await refreshUser()
-    } catch (error) {
-      handleServerError(error)
-    }
-  }, [refreshUser])
+  const fetchUser = useCallback(
+    async (fresh = true) => {
+      try {
+        await refreshUser(fresh)
+      } catch (error) {
+        handleServerError(error)
+      }
+    },
+    [refreshUser]
+  )
 
-  const handleLianlianRefresh = useCallback(async () => {
-    // Background settlement retries require a successful wallet refresh.
-    await refreshUser()
-    setBillingVersion((version) => version + 1)
-  }, [refreshUser])
+  const handleLianlianRefresh = useCallback<LianlianRefresh>(
+    async (reason) => {
+      if (reason === 'revalidate') {
+        setRevalidationVersion((version) => version + 1)
+        await refreshUser(false)
+        return
+      }
+      // Keep settlement recovery until a post-payment balance read succeeds.
+      await refreshUser(true)
+      setBillingVersion((version) => version + 1)
+    },
+    [refreshUser]
+  )
 
   useEffect(() => {
-    fetchUser()
+    void fetchUser(false)
   }, [fetchUser])
 
   useEffect(() => {
@@ -330,7 +348,7 @@ export function Wallet(props: WalletProps) {
             >
               <div id='wallet-add-funds' className='scroll-mt-4'>
                 <RechargeFormCard
-                  userId={user?.id}
+                  userId={userId}
                   onLianlianRefresh={handleLianlianRefresh}
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
@@ -408,6 +426,7 @@ export function Wallet(props: WalletProps) {
 
       <BillingHistoryDialog
         refreshVersion={billingVersion}
+        revalidationVersion={revalidationVersion}
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
       />

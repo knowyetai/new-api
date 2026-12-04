@@ -186,37 +186,62 @@ it.each([
 )
 
 it('recovers the authenticated user’s saved order when the initial balance request fails', async () => {
-  sessionStorage.setItem('new-api-lianlian:17', JSON.stringify({
-    request_id: 'saved', payment_method: 'alipay', amount_cents: 1000, trade_no: 'USR17SAVED',
-  }))
+  sessionStorage.setItem(
+    'new-api-lianlian:17',
+    JSON.stringify({
+      request_id: 'saved',
+      payment_method: 'alipay',
+      amount_cents: 1000,
+      trade_no: 'USR17SAVED',
+    })
+  )
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/self') throw new Error('wallet offline')
     if (url.endsWith('/order/USR17SAVED')) {
-      return { data: { message: 'success', data: { trade_no: 'USR17SAVED', status: 'pending' } } }
+      return {
+        data: {
+          message: 'success',
+          data: { trade_no: 'USR17SAVED', status: 'pending' },
+        },
+      }
     }
     return walletResponse(url)
   })
   await act(async () => {
-    render(<QueryClientProvider client={queryClient}><Wallet /></QueryClientProvider>)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Wallet />
+      </QueryClientProvider>
+    )
   })
   await act(() => vi.advanceTimersByTimeAsync(0))
   expect(screen.getByRole('dialog', { name: 'Scan with Alipay' })).toBeVisible()
-  expect(api.get).toHaveBeenCalledWith('/api/user/lianlian/order/USR17SAVED', expect.anything())
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/user/lianlian/order/USR17SAVED',
+    expect.anything()
+  )
 })
 
 it('coalesces foreground reads, preserves the visible balance, and defers closed history', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/user/self') return { data: { success: true, data: { id: 17, quota: 500000 } } }
+    if (url === '/api/user/self')
+      return { data: { success: true, data: { id: 17, quota: 500000 } } }
     return walletResponse(url)
   })
   await act(async () => {
-    render(<QueryClientProvider client={queryClient}><Wallet /></QueryClientProvider>)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Wallet />
+      </QueryClientProvider>
+    )
   })
   await act(() => vi.advanceTimersByTimeAsync(0))
   expect(screen.getByText(formatQuota(500000))).toBeVisible()
   get.mockClear()
   let finish!: () => void
-  const pending = new Promise<void>((resolve) => { finish = resolve })
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
   get.mockImplementation(async (url) => {
     if (url === '/api/user/self') {
       await pending
@@ -230,9 +255,16 @@ it('coalesces foreground reads, preserves the visible balance, and defers closed
   })
   await act(() => vi.advanceTimersByTimeAsync(300))
   expect(screen.getByText(formatQuota(500000))).toBeVisible()
-  expect(get.mock.calls.filter(([url]) => url === '/api/user/self')).toHaveLength(1)
-  expect(get.mock.calls.find(([url]) => url === '/api/user/self')?.[1]?.disableDuplicate).toBeFalsy()
+  expect(
+    get.mock.calls.filter(([url]) => url === '/api/user/self')
+  ).toHaveLength(1)
+  expect(
+    get.mock.calls.find(([url]) => url === '/api/user/self')?.[1]
+      ?.disableDuplicate
+  ).toBeFalsy()
   await act(async () => finish())
   expect(screen.getByText(formatQuota(1000000))).toBeVisible()
-  expect(get.mock.calls.filter(([url]) => url.includes('/topup/self?'))).toHaveLength(0)
+  expect(
+    get.mock.calls.filter(([url]) => url.includes('/topup/self?'))
+  ).toHaveLength(0)
 })

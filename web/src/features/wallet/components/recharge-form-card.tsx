@@ -44,6 +44,7 @@ import {
   getMinTopupAmount,
   calculatePresetPricing,
 } from '../lib'
+import type { LianlianRefresh } from '../lib/lianlian-payment'
 import type {
   PaymentMethod,
   PresetAmount,
@@ -56,7 +57,7 @@ import { LianlianRecharge } from './lianlian-recharge'
 
 interface RechargeFormCardProps {
   userId?: number
-  onLianlianRefresh?: () => Promise<void>
+  onLianlianRefresh?: LianlianRefresh
   topupInfo: TopupInfo | null
   presetAmounts: PresetAmount[]
   selectedPreset: number | null
