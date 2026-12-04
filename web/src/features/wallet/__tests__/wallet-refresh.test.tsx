@@ -119,6 +119,9 @@ it.each(['network error', 'business failure', 'missing wallet data'])(
       if (url === '/api/user/aff') {
         return { data: { success: true, data: 'affiliate-code' } }
       }
+      if (url.startsWith('/api/user/topup/self?')) {
+        return { data: { success: true, data: { items: [], total: 0 } } }
+      }
       throw new Error(`Unexpected GET ${url}`)
     })
     vi.spyOn(api, 'post').mockResolvedValue({
