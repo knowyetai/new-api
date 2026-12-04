@@ -87,6 +87,9 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   sessionStorage.clear()
+  for (const locale of ['en', 'zh', 'zh-TW', 'fr', 'ja', 'ru', 'vi']) {
+    i18next.removeResourceBundle(locale, 'translation')
+  }
 })
 
 async function tick(milliseconds = 300) {
@@ -591,6 +594,88 @@ it('preserves a definitive creation error without automatically resubmitting it'
   ).toHaveLength(1)
 })
 
+it.each([
+  { data: 'Top-up quota limit exceeded' },
+  {
+    message_key: 'Top-up quota limit exceeded',
+    data: 'Top-up quota limit exceeded',
+  },
+  {
+    message_key: 'Top-up quota exceeds the range the system can represent',
+  },
+  { message_key: 'Top-up quota must be greater than 0' },
+  {
+    message_key: 'Top-up amount cannot exceed {{max}}',
+    message_params: { max: 100 },
+    data: 'Top-up amount cannot exceed 100',
+  },
+])(
+  'releases amount controls and recovery after a known quota rejection: %j',
+  async (response) => {
+    const view = mount()
+    await tick()
+    vi.mocked(api.post).mockResolvedValueOnce({
+      data: { message: 'error', ...response },
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+    })
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '¥20' })).toBeEnabled()
+    expect(screen.getByRole('status')).toHaveTextContent(
+      response.data || response.message_key!
+    )
+    expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+
+    view.unmount()
+    await tick(0)
+    mount()
+    await tick(30000)
+    expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+    expect(
+      vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+    ).toHaveLength(1)
+    expect(
+      vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))
+    ).toHaveLength(0)
+  }
+)
+
+it('translates the provider rejection in the toast and follows language changes in the status', async () => {
+  const translations = [
+    ['en', 'LianLian rejected the payment order.'],
+    ['zh', '连连拒绝创建支付订单。'],
+    ['zh-TW', '連連拒絕建立付款訂單。'],
+    ['fr', 'LianLian a refusé de créer la commande de paiement.'],
+    ['ja', 'LianLianが支払い注文の作成を拒否しました。'],
+    ['ru', 'LianLian отклонил создание платёжного заказа.'],
+    ['vi', 'LianLian từ chối tạo đơn thanh toán.'],
+  ]
+  for (const [locale] of translations) {
+    const resource = await import(`../../../i18n/locales/${locale}.json`)
+    i18next.addResourceBundle(locale, 'translation', resource.translation)
+  }
+  const notify = vi.spyOn(toast, 'error')
+  mount()
+  await tick()
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: {
+      message: 'error',
+      code: 'LIANLIAN_ORDER_REJECTED',
+      data: '连连拒绝创建订单',
+    },
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  expect(notify).toHaveBeenCalledExactlyOnceWith(translations[0][1])
+  for (const [locale, message] of translations) {
+    await act(() => i18next.changeLanguage(locale))
+    expect(screen.getByRole('status')).toHaveTextContent(message)
+  }
+})
+
 it('preserves an unrecognized server reason and reports the same failure only once', async () => {
   const response = {
     message: 'error',
@@ -746,6 +831,86 @@ it.each(['pagehide', 'unmount'])(
     )
   }
 )
+
+it.each(['pagehide', 'unmount'])(
+  'cancels immediately on %s while a status read is unresolved, even if it later fails',
+  async (event) => {
+    const view = mount()
+    await tick()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+    })
+    let rejectRead!: (error: Error) => void
+    vi.mocked(api.get).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRead = reject
+        })
+    )
+    await tick(2500)
+    if (event === 'pagehide') {
+      act(() => window.dispatchEvent(new Event('pagehide')))
+    } else {
+      view.unmount()
+    }
+    await tick(0)
+
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/user/lianlian/order/USR17ORDER/cancel',
+      {},
+      expect.objectContaining({ fetchOptions: { keepalive: true } })
+    )
+    await act(async () => rejectRead(new Error('aborted status read')))
+    expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+    expect(
+      sessionStorage.getItem('new-api-lianlian-observations:v1:17')
+    ).toContain('USR17ORDER')
+  }
+)
+
+it('ignores a superseded status read without duplicating an outstanding cancellation', async () => {
+  mount()
+  await tick()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  })
+  let resolveRead!: (response: unknown) => void
+  let resolveCancel!: (response: unknown) => void
+  vi.mocked(api.get).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveRead = resolve
+      })
+  )
+  await tick(2500)
+  vi.mocked(api.post).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveCancel = resolve
+      })
+  )
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/order/USR17ORDER/cancel',
+    {},
+    expect.any(Object)
+  )
+  await act(async () =>
+    resolveRead({ data: { message: 'success', data: order } })
+  )
+  await act(async () => window.dispatchEvent(new Event('pagehide')))
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))
+  ).toHaveLength(1)
+  await act(async () =>
+    resolveCancel({
+      data: { message: 'success', data: { ...order, status: 'cancelled' } },
+    })
+  )
+  expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
+})
 
 it('restores an unresolved creation after navigation and cancels it using the same request', async () => {
   sessionStorage.setItem(
