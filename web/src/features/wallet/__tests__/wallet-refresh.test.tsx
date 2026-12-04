@@ -23,13 +23,46 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { Wallet } from '..'
 
 let queryClient: QueryClient
 
+function walletResponse(url: string) {
+  if (url === '/api/user/topup/info') {
+    return {
+      data: {
+        success: true,
+        data: {
+          enable_lianlian_topup: true,
+          lianlian_amount_unit: 'CNY_CENT',
+          lianlian_pay_methods: [{ name: 'Alipay', type: 'alipay' }],
+          min_topup: 1,
+          amount_options: [],
+          pay_methods: [],
+        },
+      },
+    }
+  }
+  if (url === '/api/status' || url === '/api/subscription/self') {
+    return { data: { success: true, data: {} } }
+  }
+  if (url === '/api/subscription/plans') {
+    return { data: { success: true, data: [] } }
+  }
+  if (url === '/api/user/aff') {
+    return { data: { success: true, data: 'affiliate-code' } }
+  }
+  if (url.startsWith('/api/user/topup/self?')) {
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  }
+  throw new Error(`Unexpected GET ${url}`)
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
+  useAuthStore.getState().auth.setUser({ id: 17, username: 'payer', role: 1 })
   localStorage.clear()
   sessionStorage.clear()
   queryClient = new QueryClient({
@@ -41,6 +74,7 @@ afterEach(async () => {
   cleanup()
   await act(() => vi.advanceTimersByTimeAsync(0))
   queryClient.clear()
+  useAuthStore.getState().auth.reset()
   vi.useRealTimers()
   localStorage.clear()
   sessionStorage.clear()
@@ -112,34 +146,7 @@ it.each([
           },
         }
       }
-      if (url === '/api/user/topup/info') {
-        return {
-          data: {
-            success: true,
-            data: {
-              enable_lianlian_topup: true,
-              lianlian_amount_unit: 'CNY_CENT',
-              lianlian_pay_methods: [{ name: 'Alipay', type: 'alipay' }],
-              min_topup: 1,
-              amount_options: [],
-              pay_methods: [],
-            },
-          },
-        }
-      }
-      if (url === '/api/status' || url === '/api/subscription/self') {
-        return { data: { success: true, data: {} } }
-      }
-      if (url === '/api/subscription/plans') {
-        return { data: { success: true, data: [] } }
-      }
-      if (url === '/api/user/aff') {
-        return { data: { success: true, data: 'affiliate-code' } }
-      }
-      if (url.startsWith('/api/user/topup/self?')) {
-        return { data: { success: true, data: { items: [], total: 0 } } }
-      }
-      throw new Error(`Unexpected GET ${url}`)
+      return walletResponse(url)
     })
     vi.spyOn(api, 'post').mockResolvedValue({
       data: {
@@ -177,3 +184,55 @@ it.each([
     expect(sessionStorage.getItem(storageKey)).toBeNull()
   }
 )
+
+it('recovers the authenticated user’s saved order when the initial balance request fails', async () => {
+  sessionStorage.setItem('new-api-lianlian:17', JSON.stringify({
+    request_id: 'saved', payment_method: 'alipay', amount_cents: 1000, trade_no: 'USR17SAVED',
+  }))
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/self') throw new Error('wallet offline')
+    if (url.endsWith('/order/USR17SAVED')) {
+      return { data: { message: 'success', data: { trade_no: 'USR17SAVED', status: 'pending' } } }
+    }
+    return walletResponse(url)
+  })
+  await act(async () => {
+    render(<QueryClientProvider client={queryClient}><Wallet /></QueryClientProvider>)
+  })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByRole('dialog', { name: 'Scan with Alipay' })).toBeVisible()
+  expect(api.get).toHaveBeenCalledWith('/api/user/lianlian/order/USR17SAVED', expect.anything())
+})
+
+it('coalesces foreground reads, preserves the visible balance, and defers closed history', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/self') return { data: { success: true, data: { id: 17, quota: 500000 } } }
+    return walletResponse(url)
+  })
+  await act(async () => {
+    render(<QueryClientProvider client={queryClient}><Wallet /></QueryClientProvider>)
+  })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByText(formatQuota(500000))).toBeVisible()
+  get.mockClear()
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => { finish = resolve })
+  get.mockImplementation(async (url) => {
+    if (url === '/api/user/self') {
+      await pending
+      return { data: { success: true, data: { id: 17, quota: 1000000 } } }
+    }
+    return walletResponse(url)
+  })
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  await act(() => vi.advanceTimersByTimeAsync(300))
+  expect(screen.getByText(formatQuota(500000))).toBeVisible()
+  expect(get.mock.calls.filter(([url]) => url === '/api/user/self')).toHaveLength(1)
+  expect(get.mock.calls.find(([url]) => url === '/api/user/self')?.[1]?.disableDuplicate).toBeFalsy()
+  await act(async () => finish())
+  expect(screen.getByText(formatQuota(1000000))).toBeVisible()
+  expect(get.mock.calls.filter(([url]) => url.includes('/topup/self?'))).toHaveLength(0)
+})
