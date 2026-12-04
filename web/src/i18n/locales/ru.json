@@ -3708,6 +3708,7 @@
     "LianLian Gateway": "Шлюз LianLian",
     "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch": "URL шлюза LianLian должен заканчиваться на /mch, например https://openapi.lianlianpay.com/mch",
     "LianLian platform public key": "Открытый ключ платформы LianLian",
+    "LianLian rejected the payment order.": "LianLian отклонил создание платёжного заказа.",
     "LianLian settings saved": "Настройки LianLian сохранены",
     "License": "Лицензия",
     "Light": "Светлая",

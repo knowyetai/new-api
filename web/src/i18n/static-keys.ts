@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
   // Legacy LianLian API error reasons normalized by the wallet adapter.
+  'LianLian rejected the payment order.',
   'Payment service is temporarily unavailable.',
   'Online payment is not enabled. Please contact the administrator.',
   'Invalid parameters',

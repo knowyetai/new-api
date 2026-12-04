@@ -23,6 +23,7 @@ import i18next from 'i18next'
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
 const serverErrorMessageKeys = {
+  LIANLIAN_ORDER_REJECTED: 'LianLian rejected the payment order.',
   TEAM_UNAVAILABLE: 'TEAM_UNAVAILABLE',
   TEAM_INVALID_REQUEST: 'TEAM_INVALID_REQUEST',
   TEAM_MEMBERSHIP_CHANGED: 'TEAM_MEMBERSHIP_CHANGED',

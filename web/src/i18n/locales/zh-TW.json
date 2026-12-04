@@ -3708,6 +3708,7 @@
     "LianLian Gateway": "連連支付閘道",
     "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch": "連連閘道位址必須以 /mch 結尾，例如 https://openapi.lianlianpay.com/mch",
     "LianLian platform public key": "連連平台公鑰",
+    "LianLian rejected the payment order.": "連連拒絕建立付款訂單。",
     "LianLian settings saved": "連連支付設定已儲存",
     "License": "許可證",
     "Light": "淺色",

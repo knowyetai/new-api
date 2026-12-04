@@ -23,6 +23,8 @@ import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -111,25 +113,32 @@ export function Wallet(props: WalletProps) {
     useWaffoPancakePayment()
 
   // Fetch and refresh user data
-  const fetchUser = useCallback(async () => {
+  const refreshUser = useCallback(async () => {
     try {
       setUserLoading(true)
       const response = await getSelf()
-      if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
+      if (!response.success || !response.data) {
+        throw createServerError(response)
       }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
+      setUser(response.data as UserWalletData)
     } finally {
       setUserLoading(false)
     }
   }, [])
 
+  const fetchUser = useCallback(async () => {
+    try {
+      await refreshUser()
+    } catch (error) {
+      handleServerError(error)
+    }
+  }, [refreshUser])
+
   const handleLianlianRefresh = useCallback(async () => {
+    // Background settlement retries require a successful wallet refresh.
+    await refreshUser()
     setBillingVersion((version) => version + 1)
-    await fetchUser()
-  }, [fetchUser])
+  }, [refreshUser])
 
   useEffect(() => {
     fetchUser()

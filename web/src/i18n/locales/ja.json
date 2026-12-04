@@ -3708,6 +3708,7 @@
     "LianLian Gateway": "LianLian ゲートウェイ",
     "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch": "LianLian ゲートウェイの URL は /mch で終わる必要があります（例: https://openapi.lianlianpay.com/mch）",
     "LianLian platform public key": "LianLian プラットフォーム公開鍵",
+    "LianLian rejected the payment order.": "LianLianが支払い注文の作成を拒否しました。",
     "LianLian settings saved": "LianLian 設定を保存しました",
     "License": "ライセンス",
     "Light": "ライト",

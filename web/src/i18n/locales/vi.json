@@ -3708,6 +3708,7 @@
     "LianLian Gateway": "Cổng LianLian",
     "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch": "URL cổng LianLian phải kết thúc bằng /mch, ví dụ https://openapi.lianlianpay.com/mch",
     "LianLian platform public key": "Khóa công khai nền tảng LianLian",
+    "LianLian rejected the payment order.": "LianLian từ chối tạo đơn thanh toán.",
     "LianLian settings saved": "Đã lưu cài đặt LianLian",
     "License": "Giấy phép",
     "Light": "Ánh sáng",

@@ -3708,6 +3708,7 @@
     "LianLian Gateway": "LianLian Gateway",
     "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch": "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch",
     "LianLian platform public key": "LianLian platform public key",
+    "LianLian rejected the payment order.": "LianLian rejected the payment order.",
     "LianLian settings saved": "LianLian settings saved",
     "License": "License",
     "Light": "Light",

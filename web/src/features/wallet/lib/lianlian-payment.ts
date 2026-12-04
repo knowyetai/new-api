@@ -81,6 +81,7 @@ export class LianlianPayment {
   private active = false
   private epoch = 0
   private failures = 0
+  private statusRead: symbol | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private readonly settlements: LianlianSettlementObserver
   private listeners = new Set<() => void>()
@@ -327,21 +328,26 @@ export class LianlianPayment {
   private async poll() {
     const target = this.intent
     if (!this.active || !target?.trade_no || this.state.busy) return
+    const read = Symbol()
+    this.statusRead = read
     this.update({ busy: true })
     try {
       const order = await getLianlianOrder(target.trade_no)
-      if (this.intent !== target) return
+      if (this.intent !== target || this.statusRead !== read) return
       if (order.status === 'success') this.finish('success')
       else if (target.abandoned) await this.cancelOrder(target)
       else this.acceptOrder(order)
     } catch {
-      if (this.intent !== target) return
+      if (this.intent !== target || this.statusRead !== read) return
       this.failures++
       this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })
     } finally {
-      if (this.intent === target) {
-        this.update({ busy: false })
-        this.schedule()
+      if (this.statusRead === read) {
+        this.statusRead = null
+        if (this.intent === target) {
+          this.update({ busy: false })
+          this.schedule()
+        }
       }
     }
   }
@@ -354,8 +360,10 @@ export class LianlianPayment {
     target.abandoned = true
     this.save()
     this.update({ open: false, message: 'cancelling' })
-    // The in-flight creation will cancel its result. Never start a second one.
-    if (this.state.busy) return
+    // Do not duplicate a mutation, but do not wait for a status read on leave.
+    // Its eventual response must not overwrite the cancellation's result.
+    if (this.state.busy && !this.statusRead) return
+    this.statusRead = null
     if (!target.trade_no) {
       await this.create()
       return

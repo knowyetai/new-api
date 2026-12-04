@@ -29,21 +29,31 @@ export class LianlianPaymentError extends Error {
     options: { definitive?: boolean; response?: PaymentResponse } = {}
   ) {
     const response = options.response
-    const reason = typeof response?.data === 'string' ? response.data : ''
+    const reason =
+      typeof response?.data === 'string'
+        ? response.data
+        : response?.message || ''
+    const reasonKey =
+      response?.message_key || rejectionMessageKeys[reason] || reason
     // This legacy API puts the actionable reason in data, not message.
     // Retain the original response in the cause chain for shared handling.
     const origin = createServerError(
       {
         ...response,
         message: reason || response?.message,
-        message_key: rejectionMessageKeys[reason] || response?.message_key,
+        message_key: rejectedReasons.has(reasonKey)
+          ? reasonKey
+          : response?.message_key,
         cause: response,
       },
       'Payment request failed'
     )
     super(origin.message, { cause: origin })
-    this.definitive = options.definitive ?? false
-    this.requiresAmountChange = amountRejections.has(reason)
+    this.definitive =
+      options.definitive ??
+      (rejectedCodes.has(response?.code || '') ||
+        rejectedReasons.has(reasonKey))
+    this.requiresAmountChange = amountRejections.has(reasonKey)
   }
 }
 
@@ -55,22 +65,16 @@ const rejectedCodes = new Set([
   'LIANLIAN_REQUEST_ID_INVALID',
   'LIANLIAN_IDEMPOTENCY_KEY_MISMATCH',
 ])
-const rejectedReasons = new Set([
-  '支付服务暂时不可用',
-  '充值服务未启用',
-  '参数错误',
-  '支付方式不存在',
-  '缺少充值金额',
-  'amount 与 amount_cents 不一致',
-  '充值金额不能小于 0.01 元',
-  '支付金额过低',
-  '支付金额超出范围',
-])
-
 const amountRejections = new Set([
-  '充值金额不能小于 0.01 元',
-  '支付金额过低',
-  '支付金额超出范围',
+  'Minimum top-up amount is CNY 0.01.',
+  'Payment amount is too low',
+  'Payment amount is out of range.',
+  'Invalid top-up amount',
+  'Top-up amount cannot be less than {{min}}',
+  'Top-up amount cannot exceed {{max}}',
+  'Top-up quota limit exceeded',
+  'Top-up quota exceeds the range the system can represent',
+  'Top-up quota must be greater than 0',
 ])
 
 const rejectionMessageKeys: Record<string, string> = {
@@ -86,6 +90,11 @@ const rejectionMessageKeys: Record<string, string> = {
   支付金额超出范围: 'Payment amount is out of range.',
 }
 
+const rejectedReasons = new Set([
+  ...Object.values(rejectionMessageKeys),
+  ...amountRejections,
+])
+
 interface PaymentResponse {
   message?: string
   message_key?: string
@@ -99,13 +108,7 @@ function paymentData(response: PaymentResponse): Record<string, unknown> {
     response.message !== 'success' &&
     response.code !== 'LIANLIAN_CREATE_UNKNOWN'
   ) {
-    throw new LianlianPaymentError({
-      response,
-      definitive:
-        rejectedCodes.has(response.code || '') ||
-        (typeof response.data === 'string' &&
-          rejectedReasons.has(response.data)),
-    })
+    throw new LianlianPaymentError({ response })
   }
   if (!response.data || typeof response.data !== 'object') {
     throw new LianlianPaymentError()

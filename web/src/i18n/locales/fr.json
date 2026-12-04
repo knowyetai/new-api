@@ -3708,6 +3708,7 @@
     "LianLian Gateway": "Passerelle LianLian",
     "LianLian gateway must end with /mch, e.g. https://openapi.lianlianpay.com/mch": "L'URL de la passerelle LianLian doit se terminer par /mch, p. ex. https://openapi.lianlianpay.com/mch",
     "LianLian platform public key": "Clé publique de la plateforme LianLian",
+    "LianLian rejected the payment order.": "LianLian a refusé de créer la commande de paiement.",
     "LianLian settings saved": "Paramètres LianLian enregistrés",
     "License": "Licence",
     "Light": "Clair",
