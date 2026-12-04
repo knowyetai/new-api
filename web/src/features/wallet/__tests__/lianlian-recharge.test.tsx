@@ -37,12 +37,14 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { LianlianRecharge } from '../components/lianlian-recharge'
 import type { LianlianOrder } from '../types'
 
+let serverNow: () => number
 let order: LianlianOrder
 let refresh: ReturnType<typeof vi.fn<() => Promise<void>>>
 
 beforeEach(async () => {
   vi.useFakeTimers()
   sessionStorage.clear()
+  serverNow = () => Date.now()
   await i18next.changeLanguage('en')
   order = {
     trade_no: 'USR17ORDER',
@@ -74,9 +76,10 @@ beforeEach(async () => {
         },
       }
     }
-    return { data: { message: 'success', data: order } }
+    return { headers: { date: new Date(serverNow()).toUTCString() }, data: { message: 'success', data: order } }
   })
   vi.spyOn(api, 'get').mockImplementation(async () => ({
+    headers: { date: new Date(serverNow()).toUTCString() },
     data: { message: 'success', data: order },
   }))
 })
@@ -595,6 +598,7 @@ it('preserves a definitive creation error without automatically resubmitting it'
 })
 
 it.each([
+  { code: 'LIANLIAN_IDEMPOTENCY_CONFLICT', data: 'request_id 已用于不同的充值订单' },
   { data: 'Top-up quota limit exceeded' },
   {
     message_key: 'Top-up quota limit exceeded',
@@ -752,6 +756,7 @@ it('reuses the original request ID to cancel when closing after creation times o
   const creates = vi
     .mocked(api.post)
     .mock.calls.filter(([url]) => url.endsWith('/pay'))
+  expect(creates[0][2]?.timeout).toBeGreaterThan(0)
   expect(creates).toHaveLength(2)
   expect(creates[1][1]).toEqual(creates[0][1])
   expect(api.post).toHaveBeenCalledWith(
@@ -848,6 +853,7 @@ it.each(['pagehide', 'unmount'])(
         })
     )
     await tick(2500)
+    expect(vi.mocked(api.get).mock.lastCall?.[1]?.timeout).toBeGreaterThan(0)
     if (event === 'pagehide') {
       act(() => window.dispatchEvent(new Event('pagehide')))
     } else {
@@ -860,6 +866,7 @@ it.each(['pagehide', 'unmount'])(
       {},
       expect.objectContaining({ fetchOptions: { keepalive: true } })
     )
+    expect(vi.mocked(api.post).mock.lastCall?.[2]?.timeout).toBeGreaterThan(0)
     await act(async () => rejectRead(new Error('aborted status read')))
     expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
     expect(
@@ -1017,4 +1024,84 @@ it('updates CNY display for all interface languages and falls back for an invali
     const expected = formatCNYAmount(9, toIntlLocale(language))
     expect(screen.getByText(/Amount to pay:/).textContent).toContain(expected)
   }
+})
+
+it('keeps checkout enabled after equivalent custom and preset edits', async () => {
+  mount()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Custom' })))
+  const input = screen.getByRole('textbox')
+  await act(async () => fireEvent.change(input, { target: { value: '10.1' } }))
+  await tick()
+  await act(async () => fireEvent.change(input, { target: { value: '10.10' } }))
+  await tick()
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+  await act(async () => fireEvent.change(input, { target: { value: '10' } }))
+  await tick()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '¥10' })))
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+})
+
+it('accepts the current locale decimal separator but rejects grouping and excess precision', async () => {
+  mount()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Custom' })))
+  const input = screen.getByRole('textbox')
+  for (const language of ['fr', 'ru', 'vi', 'en', 'ja', 'zhCN', 'zhTW', 'invalid_locale']) {
+    i18next.addResourceBundle(language, 'translation', { Custom: 'Custom' })
+    await act(() => i18next.changeLanguage(language))
+    const formatter = new Intl.NumberFormat(toIntlLocale(language))
+    const decimal = formatter.formatToParts(0.5).find((part) => part.type === 'decimal')!.value
+    for (const value of [formatter.format(1234.5), '0' + decimal + '001']) {
+      await act(async () => fireEvent.change(input, { target: { value } }))
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+    }
+    await act(async () => fireEvent.change(input, { target: { value: '0' + decimal + '50' } }))
+    await tick()
+    expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+    expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/amount', { amount_cents: 50, payment_method: 'alipay' })
+  }
+})
+
+it.each([true, false])('preserves a live order on tab duplication and departure (trade number known: %s)', async (known) => {
+  sessionStorage.setItem('new-api-lianlian:17', JSON.stringify({
+    amount_cents: 1000, payment_method: 'alipay', request_id: 'original',
+    trade_no: known ? order.trade_no : undefined,
+  }))
+  const view = mount()
+  await tick(2500)
+  view.unmount()
+  await tick(0)
+  expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(0)
+  if (known) expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))).toHaveLength(0)
+})
+
+it('retries a failed wallet read after confirmed payment across reload without replaying payment', async () => {
+  const view = mount()
+  await tick()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  refresh.mockRejectedValueOnce(new Error('wallet unavailable'))
+  order = { ...order, status: 'success' }
+  await tick(2500)
+  await tick()
+  expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
+  view.unmount()
+  await tick(0)
+  mount()
+  await tick(30000)
+  expect(refresh).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))).toHaveLength(1)
+  expect(sessionStorage.getItem('new-api-lianlian-observations:v1:17')).toBeNull()
+})
+
+it('counts down a payable QR using server time on a device with a fast clock', async () => {
+  const received = Date.now()
+  serverNow = () => received
+  order.expires_at = Math.floor(received / 1000) + 2
+  vi.setSystemTime(received + 15 * 60_000)
+  mount()
+  await tick()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
+  vi.setSystemTime(received - 15 * 60_000)
+  await tick(2000)
+  expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
 })

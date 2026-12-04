@@ -46,7 +46,7 @@ afterEach(async () => {
   sessionStorage.clear()
 })
 
-it.each(['network error', 'business failure', 'missing wallet data'])(
+it.each(['network error', 'business failure', 'missing wallet data', 'an older balance read in flight'])(
   'retains settlement recovery after %s and clears it only after the displayed balance refreshes',
   async (failure) => {
     const storageKey = 'new-api-lianlian-observations:v1:17'
@@ -58,11 +58,18 @@ it.each(['network error', 'business failure', 'missing wallet data'])(
     )
     let walletRequests = 0
     let refreshFails = true
+    const overlapping = failure === 'an older balance read in flight'
+    let settled = !overlapping
+    const staleRead = Promise.withResolvers<void>()
     const notify = vi.spyOn(toast, 'error')
-    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
       if (url === '/api/user/self') {
         walletRequests++
-        if (walletRequests > 1 && refreshFails) {
+        const initial = walletRequests === 1
+        const stale = overlapping && !initial &&
+          (walletRequests === 2 || !config?.disableDuplicate)
+        if (stale) await staleRead.promise
+        if (!overlapping && walletRequests > 1 && refreshFails) {
           if (failure === 'network error') throw new Error('wallet unavailable')
           return {
             data: {
@@ -76,7 +83,7 @@ it.each(['network error', 'business failure', 'missing wallet data'])(
             success: true,
             data: {
               id: 17,
-              quota: walletRequests === 1 ? 500000 : 1000000,
+              quota: initial || stale ? 500000 : 1000000,
               used_quota: 0,
               request_count: 0,
               aff_quota: 0,
@@ -90,7 +97,7 @@ it.each(['network error', 'business failure', 'missing wallet data'])(
             message: 'success',
             data: {
               trade_no: 'USR17SETTLED',
-              status: 'success',
+              status: settled ? 'success' : 'pending',
             },
           },
         }
@@ -145,8 +152,14 @@ it.each(['network error', 'business failure', 'missing wallet data'])(
     expect(screen.queryByText('Payment received')).not.toBeInTheDocument()
     expect(notify).not.toHaveBeenCalled()
 
-    refreshFails = false
-    await act(() => vi.advanceTimersByTimeAsync(30000))
+    if (overlapping) {
+      settled = true
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      await act(async () => staleRead.resolve())
+    } else {
+      refreshFails = false
+      await act(() => vi.advanceTimersByTimeAsync(30000))
+    }
     expect(screen.getByText(formatQuota(1000000))).toBeVisible()
     expect(screen.getByText('Payment received')).toBeVisible()
     expect(sessionStorage.getItem(storageKey)).toBeNull()
