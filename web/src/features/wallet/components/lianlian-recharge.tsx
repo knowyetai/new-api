@@ -107,8 +107,9 @@ export function LianlianRecharge(props: Props) {
           amountCents,
           controller.signal
         )
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
           setQuote({ requested: amountCents, payable })
+        }
       } catch (error) {
         if (!controller.signal.aborted) reportQuoteError(error)
       }

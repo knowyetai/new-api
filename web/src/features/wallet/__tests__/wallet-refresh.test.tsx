@@ -62,6 +62,12 @@ function walletResponse(url: string) {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      message: 'success',
+      data: { amount_cents: 1000, amount_unit: 'CNY_CENT' },
+    },
+  })
   useAuthStore.getState().auth.setUser({ id: 17, username: 'payer', role: 1 })
   localStorage.clear()
   sessionStorage.clear()
@@ -148,12 +154,6 @@ it.each([
       }
       return walletResponse(url)
     })
-    vi.spyOn(api, 'post').mockResolvedValue({
-      data: {
-        message: 'success',
-        data: { amount_cents: 1000, amount_unit: 'CNY_CENT' },
-      },
-    })
 
     await act(async () => {
       render(
@@ -224,8 +224,9 @@ it('recovers the authenticated user’s saved order when the initial balance req
 
 it('coalesces foreground reads, preserves the visible balance, and defers closed history', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/user/self')
+    if (url === '/api/user/self') {
       return { data: { success: true, data: { id: 17, quota: 500000 } } }
+    }
     return walletResponse(url)
   })
   await act(async () => {

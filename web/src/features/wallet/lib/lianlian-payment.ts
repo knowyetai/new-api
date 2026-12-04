@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { isAxiosError } from 'axios'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 
@@ -27,6 +26,7 @@ import {
   cancelLianlianOrder,
   createLianlianPayment,
   getLianlianOrder,
+  getLianlianRateLimit,
   LianlianPaymentError,
 } from '../lianlian-api'
 import type { LianlianOrder, LianlianPaymentRequest } from '../types'
@@ -58,7 +58,7 @@ export const lianlianAmountSchema = (decimalSeparator: string) =>
 interface PaymentIntent extends LianlianPaymentRequest {
   trade_no?: string
   abandoned?: boolean
-  retryAfter?: number
+  retryAt?: number
 }
 
 export type LianlianRefresh = (
@@ -186,8 +186,8 @@ export class LianlianPayment {
       this.intent = {
         ...saved,
         abandoned: saved.abandoned === true,
-        retryAfter: Number.isSafeInteger(saved.retryAfter)
-          ? saved.retryAfter
+        retryAt: Number.isSafeInteger(saved.retryAt)
+          ? saved.retryAt
           : undefined,
       }
       this.update({ open: !this.intent.abandoned })
@@ -240,7 +240,7 @@ export class LianlianPayment {
       30000,
       2500 * 2 ** Math.min(Math.max(this.failures - 1, 0), 4)
     )
-    const wait = (this.intent.retryAfter ?? 0) - Date.now()
+    const wait = (this.intent.retryAt ?? 0) - Date.now()
     this.timer = setTimeout(
       () => void this.retry(),
       Math.min(2_147_483_647, Math.max(wait, backoff))
@@ -310,7 +310,7 @@ export class LianlianPayment {
   private async create(firstAttempt = false) {
     const target = this.intent
     if (!target || this.state.busy) return
-    if (target.retryAfter && target.retryAfter > Date.now()) {
+    if (target.retryAt && target.retryAt > Date.now()) {
       this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })
       this.schedule()
       return
@@ -333,14 +333,14 @@ export class LianlianPayment {
       else this.acceptOrder(order)
     } catch (error) {
       if (this.intent !== target) return
-      const limited = isAxiosError(error) && error.response?.status === 429
+      const limit = getLianlianRateLimit(error)
       if (
-        (limited && firstAttempt) ||
+        (limit && firstAttempt) ||
         (error instanceof LianlianPaymentError && error.definitive)
       ) {
         this.finish('failed')
         if (this.active) {
-          const reason = limited
+          const reason = limit
             ? createServerError({
                 message_key: 'Too many requests',
                 cause: error,
@@ -350,18 +350,10 @@ export class LianlianPayment {
           handleServerError(reason)
         }
       } else {
-        if (limited) {
-          // A rejected replay says nothing about the previous attempt.
-          const header = String(
-            error.response?.headers?.['retry-after'] ?? ''
-          ).trim()
-          const retryAfter = /^\d+$/.test(header)
-            ? Date.now() + Number(header) * 1000
-            : Date.parse(header)
-          if (Number.isSafeInteger(retryAfter) && retryAfter > Date.now()) {
-            target.retryAfter = retryAfter
-            this.save()
-          }
+        // A rate-limited replay says nothing about the previous attempt.
+        if (limit?.retryAt) {
+          target.retryAt = limit.retryAt
+          this.save()
         }
         this.failures++
         this.update({ message: target.abandoned ? 'cancel_retry' : 'retry' })

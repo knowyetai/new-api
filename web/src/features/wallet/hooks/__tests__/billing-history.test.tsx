@@ -33,10 +33,17 @@ it.each([1, 10])(
     const pending = new Promise<void>((resolve) => {
       finish = resolve
     })
+    let started!: () => void
+    const requested = new Promise<void>((resolve) => {
+      started = resolve
+    })
     let settled = false
     api.defaults.adapter = vi.fn(async (config) => {
       const status = settled ? 'success' : 'pending'
-      if (!settled) await pending
+      if (!settled) {
+        started()
+        await pending
+      }
       return {
         config,
         headers: {},
@@ -53,9 +60,14 @@ it.each([1, 10])(
         ({ version }) => useBillingHistory({ refreshVersion: version }),
         { initialProps: { version: 0 } }
       )
-      await act(async () => {})
+      await requested
       settled = true
       await act(async () => rerender({ version: 1 }))
+      expect(result.current.records[0]?.status).toBe('success')
+      // A foreground refresh can still race with the original shared GET.
+      await act(async () => {
+        void result.current.refresh()
+      })
       await act(async () => finish())
       expect(result.current.records[0]?.status).toBe('success')
       unmount()

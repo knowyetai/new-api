@@ -16,10 +16,29 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isAxiosError } from 'axios'
+
 import { api } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 
 import type { LianlianOrder, LianlianPaymentRequest } from './types'
+
+export function getLianlianRateLimit(
+  error: unknown
+): { retryAt?: number } | null {
+  if (!isAxiosError(error) || error.response?.status !== 429) return null
+  const headers = error.response.headers
+  const hint = String(headers?.['retry-after'] ?? '').trim()
+  const now = Date.now()
+  const serverTime = Date.parse(headers?.date ?? '')
+  const delay = /^\d+$/.test(hint)
+    ? Number(hint) * 1000
+    : Date.parse(hint) - (Number.isFinite(serverTime) ? serverTime : now)
+  const retryAt = now + delay
+  return {
+    retryAt: Number.isSafeInteger(retryAt) && delay > 0 ? retryAt : undefined,
+  }
+}
 
 export class LianlianPaymentError extends Error {
   readonly definitive: boolean
@@ -34,17 +53,16 @@ export class LianlianPaymentError extends Error {
         ? response.data
         : response?.message || ''
     const reasonKey =
-      response?.message_key || legacyMessageKeys[reason] || reason
+      response?.message_key ||
+      legacyMessageKeys.get(reason) ||
+      (rejectedReasons.has(reason) ? reason : undefined)
     // This legacy API puts the actionable reason in data, not message.
     // Retain the original response in the cause chain for shared handling.
     const origin = createServerError(
       {
         ...response,
         message: reason || response?.message,
-        message_key:
-          response?.message_key ||
-          legacyMessageKeys[reason] ||
-          (rejectedReasons.has(reasonKey) ? reasonKey : undefined),
+        message_key: reasonKey,
         cause: response,
       },
       'Payment request failed'
@@ -53,8 +71,8 @@ export class LianlianPaymentError extends Error {
     this.definitive =
       options.definitive ??
       (rejectedCodes.has(response?.code || '') ||
-        rejectedReasons.has(reasonKey))
-    this.requiresAmountChange = amountRejections.has(reasonKey)
+        rejectedReasons.has(reasonKey ?? ''))
+    this.requiresAmountChange = amountRejections.has(reasonKey ?? '')
   }
 }
 
@@ -103,14 +121,17 @@ const rejectedReasons = new Set([
 
 // A failed order lookup/write can leave creation unresolved. Translate its
 // message without treating it as proof that the request can be discarded.
-const legacyMessageKeys: Record<string, string> = {
-  ...rejectionMessageKeys,
-  创建订单失败: 'Failed to create order',
-  订单不存在: 'Order not found.',
-  '订单已过期，请重新创建订单': 'Payment expired. Please create a new order.',
-  当前订单状态不可取消: 'This order cannot be cancelled in its current state.',
-  取消订单失败: 'Failed to cancel the order.',
-}
+const legacyMessageKeys = new Map(
+  Object.entries({
+    ...rejectionMessageKeys,
+    创建订单失败: 'Failed to create order',
+    订单不存在: 'Order not found.',
+    '订单已过期，请重新创建订单': 'Payment expired. Please create a new order.',
+    当前订单状态不可取消:
+      'This order cannot be cancelled in its current state.',
+    取消订单失败: 'Failed to cancel the order.',
+  })
+)
 
 interface PaymentResponse {
   message?: string
@@ -159,7 +180,7 @@ function paymentOrder(
   const serverTime = Date.parse(serverDate ?? '')
   const qrDeadline =
     typeof expiresAt === 'number' &&
-    Number.isFinite(expiresAt) &&
+    Number.isSafeInteger(expiresAt * 1000) &&
     Number.isFinite(serverTime)
       ? performance.now() + (expiresAt * 1000 - serverTime)
       : undefined
@@ -168,7 +189,7 @@ function paymentOrder(
 
 export async function quoteLianlianPayment(
   amountCents: number,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<number> {
   const response = await api.post<PaymentResponse>(
     `${prefix}/amount`,
