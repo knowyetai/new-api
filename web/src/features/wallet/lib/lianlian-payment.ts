@@ -251,8 +251,9 @@ export class LianlianPayment {
     }
     this.intent = null
     this.update({ busy: false, open: false, order: null, message: status })
-    if (this.active && status !== 'success' && status !== 'confirming')
+    if (this.active && status !== 'success' && status !== 'confirming') {
       void this.onRefresh().catch(() => {})
+    }
   }
 
   start = async (amountCents: number) => {

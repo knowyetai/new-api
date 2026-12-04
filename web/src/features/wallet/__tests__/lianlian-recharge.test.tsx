@@ -1085,12 +1085,12 @@ it('accepts the current locale decimal separator but rejects grouping and excess
     const decimal =
       formatter.formatToParts(0.5).find((part) => part.type === 'decimal')
         ?.value ?? '.'
-    for (const value of [formatter.format(1234.5), '0' + decimal + '001']) {
+    for (const value of [formatter.format(1234.5), `0${decimal}001`]) {
       await act(async () => fireEvent.change(input, { target: { value } }))
       expect(input).toHaveAttribute('aria-invalid', 'true')
     }
     await act(async () =>
-      fireEvent.change(input, { target: { value: '0' + decimal + '50' } })
+      fireEvent.change(input, { target: { value: `0${decimal}50` } })
     )
     await tick()
     expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
@@ -1125,10 +1125,11 @@ it.each([true, false])(
     expect(
       vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))
     ).toHaveLength(0)
-    if (known)
+    if (known) {
       expect(
         vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
       ).toHaveLength(0)
+    }
   }
 )
 

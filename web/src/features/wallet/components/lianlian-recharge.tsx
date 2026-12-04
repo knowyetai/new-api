@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -86,6 +86,15 @@ export function LianlianRecharge(props: Props) {
     amountCents <= maxLianlianAmountCents
   const readyQuote = valid && quote?.requested === amountCents ? quote : null
 
+  const reportQuoteError = useEffectEvent((error: unknown) => {
+    setQuoteError(error)
+    setQuoteFailed(true)
+    handleServerError(
+      error,
+      t('Unable to calculate payment amount. Please retry.')
+    )
+  })
+
   useEffect(() => {
     let current = true
     setQuote(null)
@@ -96,21 +105,14 @@ export function LianlianRecharge(props: Props) {
         const payable = await quoteLianlianPayment(amountCents)
         if (current) setQuote({ requested: amountCents, payable })
       } catch (error) {
-        if (current) {
-          setQuoteError(error)
-          setQuoteFailed(true)
-          handleServerError(
-            error,
-            t('Unable to calculate payment amount. Please retry.')
-          )
-        }
+        if (current) reportQuoteError(error)
       }
     }, 300)
     return () => {
       current = false
       clearTimeout(timer)
     }
-  }, [amountCents, valid, state.hasIntent, quoteAttempt, t])
+  }, [amountCents, valid, state.hasIntent, quoteAttempt])
 
   const messages = {
     idle: '',
