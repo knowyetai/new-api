@@ -623,8 +623,8 @@ it.each([
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '¥20' })).toBeEnabled()
-    expect(screen.getByRole('status')).toHaveTextContent(
-      response.data || response.message_key!
+    expect(screen.getByRole('status').textContent).toBe(
+      response.data ?? response.message_key
     )
     expect(sessionStorage.getItem('new-api-lianlian:17')).toBeNull()
 
