@@ -24,6 +24,7 @@ import {
   screen,
   within,
 } from '@testing-library/react'
+import type { AxiosAdapter } from 'axios'
 import i18next from 'i18next'
 import { StrictMode } from 'react'
 import { toast } from 'sonner'
@@ -33,6 +34,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatCNYAmount } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { LianlianRecharge } from '../components/lianlian-recharge'
 import type { LianlianOrder } from '../types'
@@ -1450,4 +1452,49 @@ it('keeps the expired QR hidden when a delayed pending response predates expiry'
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
   await tick(500)
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
+})
+
+it('preserves the original request if the account switches before dispatch and resumes it for its owner', async () => {
+  const auth = useAuthStore.getState().auth
+  const payer = { id: 17, username: 'payer', role: 1 }
+  auth.setUser(payer)
+  mount()
+  await tick()
+  vi.mocked(api.post).mockRestore()
+  const originalAdapter = api.defaults.adapter
+  const adapter = vi.fn<AxiosAdapter>(async (config) => ({
+    config,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    data: { message: 'success', data: { ...order, status: 'success' } },
+  }))
+  api.defaults.adapter = adapter
+  try {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+      auth.setUser({ id: 18, username: 'other', role: 1 })
+    })
+    const saved = JSON.parse(
+      sessionStorage.getItem('new-api-lianlian:17') ?? 'null'
+    )
+    expect(saved).toMatchObject({
+      request_id: expect.any(String),
+      amount_cents: 1000,
+    })
+    expect(adapter).not.toHaveBeenCalled()
+    await tick(2500)
+    expect(adapter).not.toHaveBeenCalled()
+    auth.setUser(payer)
+    await act(async () => window.dispatchEvent(new Event('online')))
+    expect(adapter).toHaveBeenCalledOnce()
+    expect(JSON.parse(adapter.mock.calls[0][0].data)).toMatchObject({
+      request_id: saved.request_id,
+      expected_user_id: 17,
+    })
+    expect(screen.getByText('Payment received')).toBeVisible()
+  } finally {
+    api.defaults.adapter = originalAdapter
+    auth.reset()
+  }
 })
