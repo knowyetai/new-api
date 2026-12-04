@@ -37,15 +37,19 @@ interface Props {
 export function LianlianPaymentDialog(props: Props) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [now, setNow] = useState(() => Date.now() / 1000)
+  const [now, setNow] = useState(() => performance.now())
   useEffect(() => {
     if (!props.state.open) return
-    const timer = setInterval(() => setNow(Date.now() / 1000), 1000)
+    setNow(performance.now())
+    const timer = setInterval(() => setNow(performance.now()), 1000)
     return () => clearInterval(timer)
-  }, [props.state.open])
+  }, [props.state.open, props.state.order?.qrDeadline])
 
   const order = props.state.order
-  const seconds = Math.max(0, Math.ceil((order?.expires_at || 0) - now))
+  const seconds =
+    order?.qrDeadline === undefined
+      ? undefined
+      : Math.max(0, Math.ceil((order.qrDeadline - now) / 1000))
   const canPay =
     order?.status === 'pending' &&
     order.can_pay === true &&
@@ -53,7 +57,7 @@ export function LianlianPaymentDialog(props: Props) {
     order.qr_code.trim() !== '' &&
     Number.isSafeInteger(order.payable_amount_cents) &&
     (order.payable_amount_cents || 0) > 0 &&
-    seconds > 0
+    seconds !== 0
 
   return (
     <Dialog
@@ -102,11 +106,13 @@ export function LianlianPaymentDialog(props: Props) {
               className='h-auto max-w-full'
             />
           </div>
-          <p className='text-muted-foreground text-sm'>
-            {t('QR code expires in {{time}}', {
-              time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
-            })}
-          </p>
+          {seconds !== undefined && (
+            <p className='text-muted-foreground text-sm'>
+              {t('QR code expires in {{time}}', {
+                time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
+              })}
+            </p>
+          )}
         </>
       )}
       <p role='status' aria-live='polite' className='text-sm'>

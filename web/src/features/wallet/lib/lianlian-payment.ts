@@ -34,19 +34,24 @@ import { LianlianSettlementObserver } from './lianlian-settlement'
 // payable amount after applying group ratios and discounts.
 export const maxLianlianAmountCents = 10_000_000
 
-export function parseCnyCents(value: string): number | null {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim())
+export function parseCnyCents(
+  value: string,
+  decimalSeparator = '.'
+): number | null {
+  const normalized = value.trim().replace(decimalSeparator, '.')
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(normalized)
   if (!match) return null
   const cents = Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0'))
   return Number.isSafeInteger(cents) && cents > 0 ? cents : null
 }
 
-export const lianlianAmountSchema = z.object({
-  amount: z.string().refine((value) => {
-    const cents = parseCnyCents(value)
-    return cents !== null && cents <= maxLianlianAmountCents
-  }),
-})
+export const lianlianAmountSchema = (decimalSeparator: string) =>
+  z.object({
+    amount: z.string().refine((value) => {
+      const cents = parseCnyCents(value, decimalSeparator)
+      return cents !== null && cents <= maxLianlianAmountCents
+    }),
+  })
 
 interface PaymentIntent extends LianlianPaymentRequest {
   trade_no?: string
@@ -79,6 +84,7 @@ export interface LianlianPaymentState {
 export class LianlianPayment {
   private intent: PaymentIntent | null = null
   private active = false
+  private ownsIntent = false
   private epoch = 0
   private failures = 0
   private statusRead: symbol | null = null
@@ -166,8 +172,11 @@ export class LianlianPayment {
         sessionStorage.removeItem(this.storageKey)
         return
       }
-      this.intent = { ...saved, abandoned: true }
-      this.save()
+      // Duplicating a tab copies sessionStorage. Only the creating tab may
+      // automatically cancel a live order when leaving the page.
+      this.ownsIntent = false
+      this.intent = { ...saved, abandoned: saved.abandoned === true }
+      this.update({ open: !this.intent.abandoned })
       void this.retry()
     } catch {
       // Corrupted recovery data must not permanently prevent a new payment.
@@ -190,7 +199,8 @@ export class LianlianPayment {
   leave = () => {
     this.active = false
     this.settlements.disconnect()
-    void this.cancel()
+    this.stop()
+    if (this.ownsIntent || this.intent?.abandoned) void this.cancel()
   }
 
   revalidate = () => {
@@ -214,12 +224,15 @@ export class LianlianPayment {
     )
   }
 
-  private finish(status: 'success' | 'cancelled' | 'expired' | 'failed') {
+  private finish(
+    status: 'success' | 'cancelled' | 'expired' | 'failed' | 'confirming'
+  ) {
     this.stop()
-    if (status !== 'success' && this.intent?.trade_no) {
-      if (!this.settlements.watch(this.intent.trade_no)) {
+    if (this.intent?.trade_no) {
+      if (!this.settlements.watch(this.intent.trade_no, status === 'success')) {
         // Do not discard the recoverable intent if its observation cannot be saved.
-        this.intent.abandoned = true
+        this.intent.abandoned = false
+        this.ownsIntent = false
         this.update({ busy: false, open: false, message: 'storage_error' })
         this.failures++
         this.schedule()
@@ -238,7 +251,8 @@ export class LianlianPayment {
     }
     this.intent = null
     this.update({ busy: false, open: false, order: null, message: status })
-    if (this.active) void this.onRefresh().catch(() => {})
+    if (this.active && status !== 'success' && status !== 'confirming')
+      void this.onRefresh().catch(() => {})
   }
 
   start = async (amountCents: number) => {
@@ -263,6 +277,7 @@ export class LianlianPayment {
       this.update({ message: 'storage_error' })
       return
     }
+    this.ownsIntent = true
     this.failures = 0
     this.update({ open: true, order: null })
     await this.create()
@@ -285,7 +300,7 @@ export class LianlianPayment {
       target.trade_no = order.trade_no
       this.save()
       if (order.status === 'success') this.finish('success')
-      else if (target.abandoned || !this.active) await this.cancelOrder(target)
+      else if (target.abandoned) await this.cancelOrder(target)
       else this.acceptOrder(order)
     } catch (error) {
       if (this.intent !== target) return
@@ -315,12 +330,12 @@ export class LianlianPayment {
       )
       return
     }
-    // The existing GET response omits expires_at; its fixed TTL is 15 minutes.
-    const expiresAt =
-      order.expires_at ||
-      (order.create_time ? order.create_time + 900 : undefined)
+    if (!this.ownsIntent && !this.state.open) {
+      this.finish('confirming')
+      return
+    }
     this.update({
-      order: { ...order, expires_at: expiresAt },
+      order,
       message: 'confirming',
     })
   }
@@ -356,6 +371,13 @@ export class LianlianPayment {
     this.stop()
     const target = this.intent
     if (!target) return
+    if (!this.ownsIntent && !target.abandoned) {
+      // Closing a copied dialog drops this tab's view. The owner can still pay.
+      this.update({ open: false, message: 'confirming' })
+      if (target.trade_no) this.finish('confirming')
+      else await this.retry()
+      return
+    }
     if (!target.abandoned) this.failures = 0
     target.abandoned = true
     this.save()

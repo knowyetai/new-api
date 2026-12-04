@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/http-client'
+import { api, type ApiRequestConfig } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -41,8 +41,11 @@ export type { ApiRequestConfig } from '@/lib/http-client'
 // User APIs
 // ============================================================================
 
-export async function getSelf() {
+export async function getSelf(
+  options?: Pick<ApiRequestConfig, 'disableDuplicate' | 'timeout'>
+) {
   const res = await api.get('/api/user/self', {
+    ...options,
     skipErrorHandler: true,
   })
   return res.data

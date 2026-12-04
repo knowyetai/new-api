@@ -58,12 +58,15 @@ export class LianlianPaymentError extends Error {
 }
 
 const prefix = '/api/user/lianlian'
+// Allow the provider's 15-second create timeout to resolve before recovering.
+const paymentTimeout = 30_000
 
-// Only these responses establish that no upstream payment can be in flight.
+// Retrying this payload cannot produce a payable order.
 const rejectedCodes = new Set([
   'LIANLIAN_ORDER_REJECTED',
   'LIANLIAN_REQUEST_ID_INVALID',
   'LIANLIAN_IDEMPOTENCY_KEY_MISMATCH',
+  'LIANLIAN_IDEMPOTENCY_CONFLICT',
 ])
 const amountRejections = new Set([
   'Minimum top-up amount is CNY 0.01.',
@@ -116,7 +119,10 @@ function paymentData(response: PaymentResponse): Record<string, unknown> {
   return response.data as Record<string, unknown>
 }
 
-function paymentOrder(response: PaymentResponse): LianlianOrder {
+function paymentOrder(
+  response: PaymentResponse,
+  serverDate?: string
+): LianlianOrder {
   const data = paymentData(response)
   if (
     typeof data.trade_no !== 'string' ||
@@ -132,7 +138,16 @@ function paymentOrder(response: PaymentResponse): LianlianOrder {
   ) {
     throw new LianlianPaymentError()
   }
-  return data as unknown as LianlianOrder
+  const order = data as unknown as LianlianOrder
+  // Status responses from older servers omit expires_at (the QR TTL is 15 minutes).
+  const expiresAt =
+    order.expires_at ?? (order.create_time && order.create_time + 900)
+  const serverTime = Date.parse(serverDate ?? '')
+  const qrDeadline =
+    expiresAt && Number.isFinite(serverTime)
+      ? performance.now() + (expiresAt * 1000 - serverTime)
+      : undefined
+  return { ...order, qrDeadline }
 }
 
 export async function quoteLianlianPayment(
@@ -157,17 +172,20 @@ export async function quoteLianlianPayment(
 export async function createLianlianPayment(
   request: LianlianPaymentRequest
 ): Promise<LianlianOrder> {
-  const response = await api.post<PaymentResponse>(`${prefix}/pay`, request)
-  return paymentOrder(response.data)
+  const response = await api.post<PaymentResponse>(`${prefix}/pay`, request, {
+    timeout: paymentTimeout,
+  })
+  return paymentOrder(response.data, response.headers?.date)
 }
 
 export async function getLianlianOrder(
   tradeNo: string
 ): Promise<LianlianOrder> {
   const response = await api.get<PaymentResponse>(
-    `${prefix}/order/${encodeURIComponent(tradeNo)}`
+    `${prefix}/order/${encodeURIComponent(tradeNo)}`,
+    { timeout: paymentTimeout }
   )
-  const order = paymentOrder(response.data)
+  const order = paymentOrder(response.data, response.headers?.date)
   if (order.trade_no !== tradeNo) throw new LianlianPaymentError()
   return order
 }
@@ -179,9 +197,13 @@ export async function cancelLianlianOrder(
     `${prefix}/order/${encodeURIComponent(tradeNo)}/cancel`,
     {},
     // Also allow the cancellation to finish when the document is unloading.
-    { adapter: 'fetch', fetchOptions: { keepalive: true } }
+    {
+      adapter: 'fetch',
+      fetchOptions: { keepalive: true },
+      timeout: paymentTimeout,
+    }
   )
-  const order = paymentOrder(response.data)
+  const order = paymentOrder(response.data, response.headers?.date)
   if (order.trade_no !== tradeNo || order.status !== 'cancelled') {
     throw new LianlianPaymentError()
   }

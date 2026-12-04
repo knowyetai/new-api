@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -50,11 +50,22 @@ interface Props {
 export function LianlianRecharge(props: Props) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const decimalSeparator = useMemo(
+    () =>
+      new Intl.NumberFormat(locale)
+        .formatToParts(1.1)
+        .find((part) => part.type === 'decimal')?.value || '.',
+    [locale]
+  )
+  const schema = useMemo(
+    () => lianlianAmountSchema(decimalSeparator),
+    [decimalSeparator]
+  )
   const inputId = useId()
   const [selected, setSelected] = useState<number | 'custom'>(1000)
   const form = useForm({
     defaultValues: { amount: '' },
-    resolver: zodResolver(lianlianAmountSchema),
+    resolver: zodResolver(schema),
     mode: 'onChange',
   })
   const custom = useWatch({ control: form.control, name: 'amount' })
@@ -66,7 +77,8 @@ export function LianlianRecharge(props: Props) {
   const [quoteError, setQuoteError] = useState<unknown>(null)
   const [quoteAttempt, setQuoteAttempt] = useState(0)
   const { state, payment } = useLianlianPayment(props.userId, props.onRefresh)
-  const amountCents = selected === 'custom' ? parseCnyCents(custom) : selected
+  const amountCents =
+    selected === 'custom' ? parseCnyCents(custom, decimalSeparator) : selected
   const minimum = Math.max(1, props.minAmountCents)
   const valid =
     amountCents !== null &&
@@ -76,9 +88,9 @@ export function LianlianRecharge(props: Props) {
 
   useEffect(() => {
     let current = true
+    setQuote(null)
+    setQuoteFailed(false)
     const timer = setTimeout(async () => {
-      setQuote(null)
-      setQuoteFailed(false)
       if (!valid || amountCents === null || state.hasIntent) return
       try {
         const payable = await quoteLianlianPayment(amountCents)
@@ -156,8 +168,6 @@ export function LianlianRecharge(props: Props) {
           onValueChange={(values) => {
             if (!values.length) return
             setSelected(values[0] === 'custom' ? 'custom' : Number(values[0]))
-            setQuote(null)
-            setQuoteFailed(false)
           }}
         >
           {[10, 20, 50, 100, 300, 500].map((yuan) => (
@@ -184,12 +194,7 @@ export function LianlianRecharge(props: Props) {
               className='h-10 w-full'
               inputMode='decimal'
               autoFocus
-              {...form.register('amount', {
-                onChange: () => {
-                  setQuote(null)
-                  setQuoteFailed(false)
-                },
-              })}
+              {...form.register('amount')}
               aria-invalid={custom !== '' && !valid}
               aria-describedby={`${inputId}-hint`}
             />
@@ -256,13 +261,15 @@ export function LianlianRecharge(props: Props) {
           {message}
         </p>
       )}
-      {state.hasIntent && !state.open && (
+      {state.hasIntent && !state.open && state.message !== 'confirming' && (
         <Button
           variant='outline'
           disabled={state.busy}
           onClick={() => void payment.retry()}
         >
-          {t('Retry cancellation')}
+          {state.message === 'cancel_retry' || state.message === 'cancelling'
+            ? t('Retry cancellation')
+            : t('Retry')}
         </Button>
       )}
       <p className='text-muted-foreground text-xs'>

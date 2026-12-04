@@ -271,6 +271,8 @@ export interface LianlianOrder {
   can_pay?: boolean
   qr_code?: string
   expires_at?: number
+  /** Local monotonic deadline derived from the HTTP Date at receipt. */
+  qrDeadline?: number
   create_time?: number
   payable_amount_cents?: number
 }

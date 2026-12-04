@@ -46,7 +46,12 @@ afterEach(async () => {
   sessionStorage.clear()
 })
 
-it.each(['network error', 'business failure', 'missing wallet data', 'an older balance read in flight'])(
+it.each([
+  'network error',
+  'business failure',
+  'missing wallet data',
+  'an older balance read in flight',
+])(
   'retains settlement recovery after %s and clears it only after the displayed balance refreshes',
   async (failure) => {
     const storageKey = 'new-api-lianlian-observations:v1:17'
@@ -60,15 +65,20 @@ it.each(['network error', 'business failure', 'missing wallet data', 'an older b
     let refreshFails = true
     const overlapping = failure === 'an older balance read in flight'
     let settled = !overlapping
-    const staleRead = Promise.withResolvers<void>()
+    let releaseStaleRead!: () => void
+    const staleRead = new Promise<void>((resolve) => {
+      releaseStaleRead = resolve
+    })
     const notify = vi.spyOn(toast, 'error')
     vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
       if (url === '/api/user/self') {
         walletRequests++
         const initial = walletRequests === 1
-        const stale = overlapping && !initial &&
+        const stale =
+          overlapping &&
+          !initial &&
           (walletRequests === 2 || !config?.disableDuplicate)
-        if (stale) await staleRead.promise
+        if (stale) await staleRead
         if (!overlapping && walletRequests > 1 && refreshFails) {
           if (failure === 'network error') throw new Error('wallet unavailable')
           return {
@@ -154,8 +164,10 @@ it.each(['network error', 'business failure', 'missing wallet data', 'an older b
 
     if (overlapping) {
       settled = true
-      await act(async () => { window.dispatchEvent(new Event('focus')) })
-      await act(async () => staleRead.resolve())
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      await act(async () => releaseStaleRead())
     } else {
       refreshFails = false
       await act(() => vi.advanceTimersByTimeAsync(30000))

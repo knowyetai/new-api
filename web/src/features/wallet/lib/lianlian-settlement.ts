@@ -24,8 +24,11 @@ const observationSchema = z.array(
   z.object({
     trade_no: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
     until: z.number().int().positive(),
+    settled: z.literal(true).optional(),
   })
 )
+
+type Observation = z.infer<typeof observationSchema>[number]
 
 // Allow the full payment lifetime plus the server's callback retry window,
 // including orders whose creation response (and create_time) was lost.
@@ -34,7 +37,7 @@ const observationWindow = (15 + 60) * 60 * 1000
 // Local cancellation/expiry is not proof that the provider never took payment.
 // These records must outlive the active intent without blocking another top-up.
 export class LianlianSettlementObserver {
-  private orders = new Map<string, number>()
+  private orders = new Map<string, Observation>()
   private active = false
   private checking = false
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -53,10 +56,10 @@ export class LianlianSettlementObserver {
     try {
       for (const order of this.readObservations()) {
         if (!this.orders.has(order.trade_no)) {
-          this.orders.set(
-            order.trade_no,
-            Math.min(order.until, Date.now() + observationWindow)
-          )
+          this.orders.set(order.trade_no, {
+            ...order,
+            until: Math.min(order.until, Date.now() + observationWindow),
+          })
         }
       }
     } catch {
@@ -71,12 +74,16 @@ export class LianlianSettlementObserver {
     this.timer = undefined
   }
 
-  watch(tradeNo: string): boolean {
-    if (!this.orders.has(tradeNo)) {
-      this.orders.set(tradeNo, Date.now() + observationWindow)
+  watch(tradeNo: string, settled = false): boolean {
+    const observation = this.orders.get(tradeNo) ?? {
+      trade_no: tradeNo,
+      until: Date.now() + observationWindow,
     }
-    const saved = this.persist(tradeNo, this.orders.get(tradeNo))
-    this.schedule()
+    if (settled) observation.settled = true
+    this.orders.set(tradeNo, observation)
+    const saved = this.persist(tradeNo, observation)
+    if (settled) void this.check()
+    else this.schedule()
     return saved
   }
 
@@ -91,21 +98,19 @@ export class LianlianSettlementObserver {
     }
   }
 
-  private persist(tradeNo: string, until?: number): boolean {
+  private persist(tradeNo: string, observation?: Observation): boolean {
     try {
       // An old page's keepalive cancellation may finish after a new observer
       // connects. Update just this order without overwriting its other records.
       const orders = new Map(
-        this.readObservations().map((order) => [order.trade_no, order.until])
+        this.readObservations().map((order) => [order.trade_no, order])
       )
-      if (until !== undefined) orders.set(tradeNo, until)
+      if (observation) orders.set(tradeNo, observation)
       else orders.delete(tradeNo)
       if (orders.size) {
         sessionStorage.setItem(
           this.storageKey,
-          JSON.stringify(
-            [...orders].map(([trade_no, until]) => ({ trade_no, until }))
-          )
+          JSON.stringify([...orders.values()])
         )
       } else {
         sessionStorage.removeItem(this.storageKey)
@@ -128,16 +133,19 @@ export class LianlianSettlementObserver {
     this.checking = true
     try {
       await Promise.all(
-        [...this.orders].map(async ([tradeNo, until]) => {
+        [...this.orders].map(async ([tradeNo, observation]) => {
           try {
-            const order = await getLianlianOrder(tradeNo)
-            if (!this.active) return
-            if (order.status === 'success') {
-              // Keep the record if refreshing the wallet fails.
-              await this.onSettled()
-            } else if (Date.now() < until) {
-              return
+            if (!observation.settled) {
+              const order = await getLianlianOrder(tradeNo)
+              if (!this.active) return
+              if (order.status === 'success') {
+                observation.settled = true
+                this.persist(tradeNo, observation)
+              } else if (Date.now() < observation.until) {
+                return
+              }
             }
+            if (observation.settled) await this.onSettled()
             if (this.active && this.persist(tradeNo)) {
               this.orders.delete(tradeNo)
             }

@@ -76,7 +76,10 @@ beforeEach(async () => {
         },
       }
     }
-    return { headers: { date: new Date(serverNow()).toUTCString() }, data: { message: 'success', data: order } }
+    return {
+      headers: { date: new Date(serverNow()).toUTCString() },
+      data: { message: 'success', data: order },
+    }
   })
   vi.spyOn(api, 'get').mockImplementation(async () => ({
     headers: { date: new Date(serverNow()).toUTCString() },
@@ -152,11 +155,15 @@ it('aligns the blue Alipay controls with the amount choices and opens a QR order
   expect(within(dialog).getByRole('button', { name: 'Close' })).toBeVisible()
   expect(within(dialog).getByText('¥9')).toBeVisible()
   expect(within(dialog).getByTitle('Payment QR code')).toBeInTheDocument()
-  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/pay', {
-    amount_cents: 1000,
-    payment_method: 'alipay',
-    request_id: expect.any(String),
-  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/pay',
+    {
+      amount_cents: 1000,
+      payment_method: 'alipay',
+      request_id: expect.any(String),
+    },
+    expect.objectContaining({ timeout: expect.any(Number) })
+  )
   expect(refresh).not.toHaveBeenCalled()
 })
 
@@ -534,11 +541,15 @@ it('creates a recoverable payment when crypto.randomUUID is unavailable', async 
     fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
   })
   expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
-  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/pay', {
-    amount_cents: 1000,
-    payment_method: 'alipay',
-    request_id: expect.stringMatching(/^[!-~]{1,64}$/),
-  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/pay',
+    {
+      amount_cents: 1000,
+      payment_method: 'alipay',
+      request_id: expect.stringMatching(/^[!-~]{1,64}$/),
+    },
+    expect.any(Object)
+  )
 })
 
 it('shows a recoverable error without creating an order when secure random generation is unavailable', async () => {
@@ -598,7 +609,10 @@ it('preserves a definitive creation error without automatically resubmitting it'
 })
 
 it.each([
-  { code: 'LIANLIAN_IDEMPOTENCY_CONFLICT', data: 'request_id 已用于不同的充值订单' },
+  {
+    code: 'LIANLIAN_IDEMPOTENCY_CONFLICT',
+    data: 'request_id 已用于不同的充值订单',
+  },
   { data: 'Top-up quota limit exceeded' },
   {
     message_key: 'Top-up quota limit exceeded',
@@ -614,7 +628,7 @@ it.each([
     data: 'Top-up amount cannot exceed 100',
   },
 ])(
-  'releases amount controls and recovery after a known quota rejection: %j',
+  'releases amount controls and recovery after a definitive payment rejection: %j',
   async (response) => {
     const view = mount()
     await tick()
@@ -803,7 +817,7 @@ it('keeps an uncertain order without showing a QR code or creating another order
 it('hides an expired QR code while checking the authoritative order status', async () => {
   mount()
   await tick()
-  order.expires_at = Date.now() / 1000 + 1
+  order.expires_at = Math.floor(Date.now() / 1000) + 1
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
   })
@@ -931,11 +945,15 @@ it('restores an unresolved creation after navigation and cancels it using the sa
   )
   mount()
   await tick(0)
-  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/pay', {
-    amount_cents: 1000,
-    payment_method: 'alipay',
-    request_id: 'original-request',
-  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/user/lianlian/pay',
+    {
+      amount_cents: 1000,
+      payment_method: 'alipay',
+      request_id: 'original-request',
+    },
+    expect.any(Object)
+  )
   expect(api.post).toHaveBeenCalledWith(
     '/api/user/lianlian/order/USR17ORDER/cancel',
     {},
@@ -1028,7 +1046,9 @@ it('updates CNY display for all interface languages and falls back for an invali
 
 it('keeps checkout enabled after equivalent custom and preset edits', async () => {
   mount()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Custom' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+  )
   const input = screen.getByRole('textbox')
   await act(async () => fireEvent.change(input, { target: { value: '10.1' } }))
   await tick()
@@ -1037,47 +1057,87 @@ it('keeps checkout enabled after equivalent custom and preset edits', async () =
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
   await act(async () => fireEvent.change(input, { target: { value: '10' } }))
   await tick()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '¥10' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: '¥10' }))
+  )
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
 })
 
 it('accepts the current locale decimal separator but rejects grouping and excess precision', async () => {
   mount()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Custom' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+  )
   const input = screen.getByRole('textbox')
-  for (const language of ['fr', 'ru', 'vi', 'en', 'ja', 'zhCN', 'zhTW', 'invalid_locale']) {
+  for (const language of [
+    'fr',
+    'ru',
+    'vi',
+    'en',
+    'ja',
+    'zhCN',
+    'zhTW',
+    'invalid_locale',
+  ]) {
     i18next.addResourceBundle(language, 'translation', { Custom: 'Custom' })
     await act(() => i18next.changeLanguage(language))
     const formatter = new Intl.NumberFormat(toIntlLocale(language))
-    const decimal = formatter.formatToParts(0.5).find((part) => part.type === 'decimal')!.value
+    const decimal =
+      formatter.formatToParts(0.5).find((part) => part.type === 'decimal')
+        ?.value ?? '.'
     for (const value of [formatter.format(1234.5), '0' + decimal + '001']) {
       await act(async () => fireEvent.change(input, { target: { value } }))
       expect(input).toHaveAttribute('aria-invalid', 'true')
     }
-    await act(async () => fireEvent.change(input, { target: { value: '0' + decimal + '50' } }))
+    await act(async () =>
+      fireEvent.change(input, { target: { value: '0' + decimal + '50' } })
+    )
     await tick()
     expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
-    expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/amount', { amount_cents: 50, payment_method: 'alipay' })
+    expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/amount', {
+      amount_cents: 50,
+      payment_method: 'alipay',
+    })
   }
 })
 
-it.each([true, false])('preserves a live order on tab duplication and departure (trade number known: %s)', async (known) => {
-  sessionStorage.setItem('new-api-lianlian:17', JSON.stringify({
-    amount_cents: 1000, payment_method: 'alipay', request_id: 'original',
-    trade_no: known ? order.trade_no : undefined,
-  }))
-  const view = mount()
-  await tick(2500)
-  view.unmount()
-  await tick(0)
-  expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(0)
-  if (known) expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))).toHaveLength(0)
-})
+it.each([true, false])(
+  'preserves a live order on tab duplication and departure (trade number known: %s)',
+  async (known) => {
+    sessionStorage.setItem(
+      'new-api-lianlian:17',
+      JSON.stringify({
+        amount_cents: 1000,
+        payment_method: 'alipay',
+        request_id: 'original',
+        trade_no: known ? order.trade_no : undefined,
+      })
+    )
+    const view = mount()
+    await tick(2500)
+    if (known) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      })
+    }
+    view.unmount()
+    await tick(0)
+    expect(
+      vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))
+    ).toHaveLength(0)
+    if (known)
+      expect(
+        vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+      ).toHaveLength(0)
+  }
+)
 
 it('retries a failed wallet read after confirmed payment across reload without replaying payment', async () => {
   const view = mount()
   await tick()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
   refresh.mockRejectedValueOnce(new Error('wallet unavailable'))
   order = { ...order, status: 'success' }
   await tick(2500)
@@ -1088,8 +1148,12 @@ it('retries a failed wallet read after confirmed payment across reload without r
   mount()
   await tick(30000)
   expect(refresh).toHaveBeenCalledTimes(2)
-  expect(vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))).toHaveLength(1)
-  expect(sessionStorage.getItem('new-api-lianlian-observations:v1:17')).toBeNull()
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  ).toHaveLength(1)
+  expect(
+    sessionStorage.getItem('new-api-lianlian-observations:v1:17')
+  ).toBeNull()
 })
 
 it('counts down a payable QR using server time on a device with a fast clock', async () => {
@@ -1099,7 +1163,9 @@ it('counts down a payable QR using server time on a device with a fast clock', a
   vi.setSystemTime(received + 15 * 60_000)
   mount()
   await tick()
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Pay now' }))
+  )
   expect(screen.getByTitle('Payment QR code')).toBeInTheDocument()
   vi.setSystemTime(received - 15 * 60_000)
   await tick(2000)

@@ -112,17 +112,26 @@ export function Wallet(props: WalletProps) {
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
 
-  // Fetch and refresh user data
+  // A focus read can finish after a newer, post-settlement wallet read.
+  const walletRead = useRef(0)
+  const appliedWalletRead = useRef(0)
   const refreshUser = useCallback(async () => {
+    const read = ++walletRead.current
     try {
       setUserLoading(true)
-      const response = await getSelf()
+      const response = await getSelf({
+        disableDuplicate: true,
+        timeout: 30_000,
+      })
       if (!response.success || !response.data) {
         throw createServerError(response)
       }
-      setUser(response.data as UserWalletData)
+      if (read > appliedWalletRead.current) {
+        appliedWalletRead.current = read
+        setUser(response.data as UserWalletData)
+      }
     } finally {
-      setUserLoading(false)
+      if (read === walletRead.current) setUserLoading(false)
     }
   }, [])
 
