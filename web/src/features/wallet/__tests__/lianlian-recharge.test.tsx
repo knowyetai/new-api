@@ -43,6 +43,7 @@ let refresh: ReturnType<typeof vi.fn<() => Promise<void>>>
 
 beforeEach(async () => {
   vi.useFakeTimers()
+  localStorage.clear()
   sessionStorage.clear()
   serverNow = () => Date.now()
   await i18next.changeLanguage('en')
@@ -92,6 +93,7 @@ afterEach(async () => {
   await act(() => vi.advanceTimersByTimeAsync(0))
   vi.unstubAllGlobals()
   vi.useRealTimers()
+  localStorage.clear()
   sessionStorage.clear()
   for (const locale of ['en', 'zh', 'zh-TW', 'fr', 'ja', 'ru', 'vi']) {
     i18next.removeResourceBundle(locale, 'translation')
@@ -1327,5 +1329,85 @@ it('preserves the confirmed QR deadline across a status response without Date', 
   await tick(2500)
   expect(screen.getByTitle('Payment QR code').closest('svg')).toBeVisible()
   await tick(1500)
+  expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
+})
+
+it('recovers the abandoned create request in a new tab after its response is lost', async () => {
+  const first = mount()
+  await tick()
+  vi.mocked(api.post).mockImplementationOnce(() => new Promise(() => {}))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  const original = vi.mocked(api.post).mock.lastCall?.[1]
+  act(() => window.dispatchEvent(new Event('pagehide')))
+  first.unmount()
+  await tick(0)
+  sessionStorage.clear()
+  vi.mocked(api.post).mockClear()
+  const other = mount(18)
+  await tick(0)
+  expect(api.post).not.toHaveBeenCalled()
+  other.unmount()
+  await tick(0)
+  mount()
+  await tick(0)
+  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/pay', original, expect.anything())
+  expect(api.post).toHaveBeenCalledWith('/api/user/lianlian/order/USR17ORDER/cancel', {}, expect.anything())
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+})
+
+it.each(['pending', 'success'])('respects the cancellation deadline across manual retry, focus and remount while status is %s', async (status) => {
+  const view = mount()
+  await tick()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  vi.mocked(api.post).mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 429, headers: { 'retry-after': '1200' } },
+  })
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry cancellation' })))
+  const cancels = () => vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/cancel'))
+  expect(cancels()).toHaveLength(1)
+  view.unmount()
+  await tick(0)
+  mount()
+  await tick(2500)
+  if (status === 'success') order = { ...order, status }
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  expect(cancels()).toHaveLength(1)
+  if (status === 'success') {
+    expect(screen.getByText('Payment received')).toBeVisible()
+  } else {
+    vi.setSystemTime(Date.now() + 1200000)
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect(cancels()).toHaveLength(2)
+  }
+})
+
+it('keeps a newer rejection visible when an older closed order settles', async () => {
+  mount()
+  await tick()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close' })))
+  await tick()
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: { message: 'error', data: '支付金额过低' },
+  })
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  order = { ...order, status: 'success' }
+  await tick(30000)
+  expect(screen.getByText('Payment amount is too low')).toBeVisible()
+  expect(screen.getByText('Payment received for order USR17ORDER.')).toBeVisible()
+})
+
+it('keeps the expired QR hidden when a delayed pending response predates expiry', async () => {
+  const generated = Date.now()
+  serverNow = () => generated
+  order.expires_at = Math.floor(generated / 1000) + 2
+  mount()
+  await tick()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pay now' })))
+  await tick(2000)
+  expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
+  await tick(500)
   expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
 })
