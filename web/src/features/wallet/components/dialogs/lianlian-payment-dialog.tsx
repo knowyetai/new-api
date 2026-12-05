@@ -35,6 +35,7 @@ interface Props {
   message: string
   onClose: () => void
   onRetry: () => Promise<void>
+  onConfirm: () => void
 }
 
 function PaymentQrError() {
@@ -47,7 +48,7 @@ export function LianlianPaymentDialog(props: Props) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [now, setNow] = useState(() => performance.now())
   useEffect(() => {
-    if (!props.state.open) return
+    if (!props.state.open || props.state.order?.qrDeadline === undefined) return
     setNow(performance.now())
     const timer = setInterval(() => setNow(performance.now()), 1000)
     return () => clearInterval(timer)
@@ -67,6 +68,38 @@ export function LianlianPaymentDialog(props: Props) {
     (order.payable_amount_cents || 0) > 0 &&
     seconds !== undefined &&
     seconds > 0
+
+  if (props.state.message === 'success') {
+    return (
+      <Dialog
+        open={props.state.open}
+        onOpenChange={(open) => {
+          if (!open) props.onClose()
+        }}
+        title={t('Alipay payment')}
+        description={t(
+          'Payment successful. Click OK to view your order history.'
+        )}
+        contentClassName='sm:max-w-md'
+        footer={<Button onClick={props.onConfirm}>{t('OK')}</Button>}
+      >
+        {!!props.state.error && (
+          <div className='space-y-3'>
+            <p role='status' aria-live='polite' className='text-sm'>
+              {props.message}
+            </p>
+            <Button
+              variant='outline'
+              disabled={props.state.busy}
+              onClick={() => void props.onRetry()}
+            >
+              {t('Retry')}
+            </Button>
+          </div>
+        )}
+      </Dialog>
+    )
+  }
 
   return (
     <Dialog

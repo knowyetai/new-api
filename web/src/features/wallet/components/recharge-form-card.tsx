@@ -234,6 +234,7 @@ export function RechargeFormCard({
           userId={userId}
           minAmountCents={Number(topupInfo?.lianlian_min_topup) || 1}
           onRefresh={onLianlianRefresh}
+          onOpenBilling={onOpenBilling}
         />
       )}
       {/* Online Topup Section */}

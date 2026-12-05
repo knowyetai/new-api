@@ -262,7 +262,7 @@ it('disables payment on quote failure and allows an explicit retry', async () =>
   expect(screen.getByRole('button', { name: 'Pay now' })).toBeEnabled()
 })
 
-it('refreshes balances and records only after the server reports successful settlement', async () => {
+it('keeps the success dialog open and stops polling after the server confirms settlement', async () => {
   mount()
   await tick()
   await act(async () => {
@@ -271,7 +271,17 @@ it('refreshes balances and records only after the server reports successful sett
   order = { ...order, status: 'success', can_pay: false, qr_code: '' }
   await tick(2500)
   expect(refresh).toHaveBeenCalledOnce()
-  expect(screen.getByText('Payment received')).toBeVisible()
+  const dialog = screen.getByRole('dialog', { name: 'Alipay payment' })
+  expect(dialog).toBeVisible()
+  expect(dialog).toHaveAccessibleDescription(
+    'Payment successful. Click OK to view your order history.'
+  )
+  expect(within(dialog).getByRole('button', { name: 'OK' })).toBeEnabled()
+  expect(screen.queryByTitle('Payment QR code')).not.toBeInTheDocument()
+  const queries = vi.mocked(api.get).mock.calls.length
+  await tick(5000)
+  expect(dialog).toBeVisible()
+  expect(api.get).toHaveBeenCalledTimes(queries)
   expect(sessionStorage.getItem('new-api-lianlian-pending:v1:17')).toBeNull()
 })
 
@@ -287,7 +297,7 @@ it('automatically retries a failed status query and confirms payment without man
   expect(screen.getByRole('dialog')).toBeVisible()
   order = { ...order, status: 'success', can_pay: false, qr_code: '' }
   await tick(5000)
-  expect(screen.getByText('Payment received')).toBeVisible()
+  expect(screen.getByRole('dialog', { name: 'Alipay payment' })).toBeVisible()
   expect(refresh).toHaveBeenCalledOnce()
   expect(sessionStorage.getItem('new-api-lianlian-pending:v1:17')).toBeNull()
 })

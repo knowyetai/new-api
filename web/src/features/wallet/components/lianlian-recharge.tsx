@@ -48,6 +48,7 @@ interface Props {
   userId: number
   minAmountCents: number
   onRefresh: LianlianRefresh
+  onOpenBilling?: () => void
 }
 
 export function LianlianRecharge(props: Props) {
@@ -108,6 +109,10 @@ export function LianlianRecharge(props: Props) {
         message={message}
         onClose={payment.close}
         onRetry={payment.retry}
+        onConfirm={() => {
+          payment.close()
+          props.onOpenBilling?.()
+        }}
       />
     </section>
   )

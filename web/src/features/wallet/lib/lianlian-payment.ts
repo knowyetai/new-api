@@ -188,6 +188,11 @@ export class LianlianPayment {
 
   close = () => {
     clearTimeout(this.timer)
+    if (this.state.message === 'success') {
+      // Keep the balance refresh and its retry available after dismissing success.
+      this.update({ open: false })
+      return
+    }
     this.request?.abort()
     if (this.intent?.trade_no) {
       this.intent = null
@@ -212,7 +217,12 @@ export class LianlianPayment {
     this.request = request
     let message: LianlianPaymentState['message'] = 'success'
     if (target) message = target.trade_no ? 'confirming' : 'creating'
-    this.update({ busy: true, error: null, open: target !== null, message })
+    this.update({
+      busy: true,
+      error: null,
+      open: target !== null || this.state.open,
+      message,
+    })
     try {
       if (!target) {
         await this.onRefresh()
@@ -259,7 +269,7 @@ export class LianlianPayment {
           order.status === 'success' || order.status === 'expired'
             ? order.status
             : 'failed'
-        this.update({ open: false, order: null, message })
+        this.update({ open: message === 'success', order: null, message })
         if (order.status === 'success') await this.onRefresh()
       }
     } catch (error) {

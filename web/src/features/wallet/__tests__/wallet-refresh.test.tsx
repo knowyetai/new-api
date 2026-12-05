@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -172,7 +179,7 @@ it('ignores an older initial balance after applying the post-payment balance', a
   expect(screen.getByText(formatQuota(1000000))).toBeVisible()
 })
 
-it('loads settled orders when history is opened after payment without polling closed history', async () => {
+it('opens settled order history only after confirming the payment success dialog', async () => {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/self') {
       return { data: { success: true, data: { id: 17, quota: 1000000 } } }
@@ -206,15 +213,57 @@ it('loads settled orders when history is opened after payment without polling cl
   expect(
     vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/topup/self?'))
   ).toBe(false)
+  const success = screen.getByRole('dialog', { name: 'Alipay payment' })
+  expect(success).toBeVisible()
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Order History' }))
+    fireEvent.click(within(success).getByRole('button', { name: 'OK' }))
   })
+  expect(
+    screen.queryByRole('dialog', { name: 'Alipay payment' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('dialog', { name: 'Billing History' })).toBeVisible()
   expect(screen.getByText('PAID')).toBeVisible()
   expect(
     vi
       .mocked(api.get)
       .mock.calls.find(([url]) => url.includes('/topup/self?'))?.[1]
   ).toMatchObject({ disableDuplicate: true })
+})
+
+it('keeps balance recovery available when success is dismissed before the refresh fails', async () => {
+  let rejectRefresh!: (reason: Error) => void
+  const balance = new Promise<never>((_, reject) => {
+    rejectRefresh = reject
+  })
+  let reads = 0
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url !== '/api/user/self') return walletResponse(url)
+    if (config?.disableDuplicate && ++reads === 1) return balance
+    return {
+      data: {
+        success: true,
+        data: { id: 17, quota: config?.disableDuplicate ? 1000000 : 500000 },
+      },
+    }
+  })
+  await mountWallet()
+  await pay()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  })
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(
+    vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/topup/self?'))
+  ).toBe(false)
+  await act(async () => rejectRefresh(new Error('wallet unavailable')))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  })
+  expect(useAuthStore.getState().auth.user?.quota).toBe(1000000)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url.endsWith('/pay'))
+  ).toHaveLength(1)
 })
 
 it('keeps the newer shared balance when an unmounted wallet’s payment read finishes after remount', async () => {
