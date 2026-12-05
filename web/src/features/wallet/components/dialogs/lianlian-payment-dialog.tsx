@@ -22,6 +22,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCNYAmount } from '@/lib/currency'
 
@@ -32,7 +33,8 @@ import { getPaymentIcon } from '../../lib/ui'
 interface Props {
   state: LianlianPaymentState
   message: string
-  onCancel: () => Promise<void>
+  onClose: () => void
+  onRetry: () => Promise<void>
 }
 
 function PaymentQrError() {
@@ -70,7 +72,7 @@ export function LianlianPaymentDialog(props: Props) {
     <Dialog
       open={props.state.open}
       onOpenChange={(open) => {
-        if (!open) void props.onCancel()
+        if (!open) props.onClose()
       }}
       title={
         <>
@@ -131,6 +133,14 @@ export function LianlianPaymentDialog(props: Props) {
           ? t('QR code expired. Confirming payment status...')
           : props.message}
       </p>
+      {props.state.message === 'retry' && (
+        <Button
+          disabled={props.state.busy}
+          onClick={() => void props.onRetry()}
+        >
+          {t('Retry')}
+        </Button>
+      )}
     </Dialog>
   )
 }

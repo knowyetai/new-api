@@ -127,9 +127,6 @@ const legacyMessageKeys = new Map(
     创建订单失败: 'Failed to create order',
     订单不存在: 'Order not found.',
     '订单已过期，请重新创建订单': 'Payment expired. Please create a new order.',
-    当前订单状态不可取消:
-      'This order cannot be cancelled in its current state.',
-    取消订单失败: 'Failed to cancel the order.',
   })
 )
 
@@ -213,50 +210,27 @@ export async function quoteLianlianPayment(
 
 export async function createLianlianPayment(
   request: LianlianPaymentRequest,
-  expectedUserId: number
+  expectedUserId: number,
+  signal?: AbortSignal
 ): Promise<LianlianOrder> {
-  const response = await api.post<PaymentResponse>(
-    `${prefix}/pay`,
-    { ...request, expected_user_id: expectedUserId },
-    {
-      timeout: paymentTimeout,
-      expectedUserId,
-    }
-  )
+  const response = await api.post<PaymentResponse>(`${prefix}/pay`, request, {
+    timeout: paymentTimeout,
+    expectedUserId,
+    signal,
+  })
   return paymentOrder(response.data, response.headers?.date)
 }
 
 export async function getLianlianOrder(
   tradeNo: string,
-  expectedUserId: number
+  expectedUserId: number,
+  signal?: AbortSignal
 ): Promise<LianlianOrder> {
   const response = await api.get<PaymentResponse>(
     `${prefix}/order/${encodeURIComponent(tradeNo)}`,
-    { timeout: paymentTimeout, expectedUserId }
+    { timeout: paymentTimeout, expectedUserId, signal, disableDuplicate: true }
   )
   const order = paymentOrder(response.data, response.headers?.date)
   if (order.trade_no !== tradeNo) throw new LianlianPaymentError()
-  return order
-}
-
-export async function cancelLianlianOrder(
-  tradeNo: string,
-  expectedUserId: number
-): Promise<LianlianOrder> {
-  const response = await api.post<PaymentResponse>(
-    `${prefix}/order/${encodeURIComponent(tradeNo)}/cancel`,
-    {},
-    // Also allow the cancellation to finish when the document is unloading.
-    {
-      expectedUserId,
-      adapter: 'fetch',
-      fetchOptions: { keepalive: true },
-      timeout: paymentTimeout,
-    }
-  )
-  const order = paymentOrder(response.data, response.headers?.date)
-  if (order.trade_no !== tradeNo || order.status !== 'cancelled') {
-    throw new LianlianPaymentError()
-  }
   return order
 }

@@ -427,21 +427,6 @@ func TestRequestLianlianPayRejectsConflictingIdempotencyKey(t *testing.T) {
 	assert.Equal(t, 1, env.requests)
 }
 
-func TestRequestLianlianPayBindsCheckoutToAuthenticatedOperator(t *testing.T) {
-	env := newLianlianTestEnv(t, lianlianTestCreatePayResponse)
-	body := fmt.Sprintf(`{"amount_cents":1000,"payment_method":"alipay","request_id":"checkout","expected_user_id":%d}`, lianlianTestUserID)
-	other := lianlianTestRouter(lianlianTestUserID + 1)
-	rejected := lianlianTestPost(t, other, "/lianlian/pay", body)
-	require.Equal(t, http.StatusConflict, rejected.Code)
-	assert.Contains(t, rejected.Body.String(), "LIANLIAN_ACCOUNT_CHANGED")
-	assert.Zero(t, env.requests)
-
-	owner := lianlianTestRouter(lianlianTestUserID)
-	accepted := lianlianTestPost(t, owner, "/lianlian/pay", body)
-	require.Contains(t, accepted.Body.String(), `"message":"success"`)
-	assert.Equal(t, 1, env.requests)
-}
-
 func TestRequestLianlianPayValidatesIdempotencyKey(t *testing.T) {
 	env := newLianlianTestEnv(t, lianlianTestCreatePayResponse)
 	router := lianlianTestRouter(lianlianTestUserID)

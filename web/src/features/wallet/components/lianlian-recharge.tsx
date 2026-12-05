@@ -53,12 +53,7 @@ interface Props {
 export function LianlianRecharge(props: Props) {
   const { t } = useTranslation()
   const { state, payment } = useLianlianPayment(props.userId, props.onRefresh)
-  if (
-    !props.enabled &&
-    state.message === 'idle' &&
-    !state.previousSettlement &&
-    !state.hasIntent
-  ) {
+  if (!props.enabled && state.message === 'idle' && !state.hasIntent) {
     return null
   }
   const messages = {
@@ -68,14 +63,7 @@ export function LianlianRecharge(props: Props) {
     retry: t(
       'Payment result is not confirmed. Check the original order before paying again.'
     ),
-    cancelling: t('Cancelling payment...'),
-    cancel_retry: t(
-      'Cancellation is not confirmed. Retry to check the original order.'
-    ),
     success: t('Payment received'),
-    cancelled: t(
-      'Payment closed. Any completed payment will still be credited.'
-    ),
     expired: t('Payment expired. Please create a new order.'),
     failed: t('Payment request failed'),
     storage_error: t(
@@ -105,28 +93,21 @@ export function LianlianRecharge(props: Props) {
           {message}
         </p>
       )}
-      {state.hasIntent && !state.open && state.message !== 'confirming' && (
-        <Button
-          variant='outline'
-          disabled={state.busy}
-          onClick={() => void payment.retry()}
-        >
-          {state.message === 'cancel_retry' || state.message === 'cancelling'
-            ? t('Retry cancellation')
-            : t('Retry')}
-        </Button>
-      )}
-      {state.previousSettlement && (
-        <p role='status' className='text-sm'>
-          {t('Payment received for order {{tradeNo}}.', {
-            tradeNo: state.previousSettlement,
-          })}
-        </p>
-      )}
+      {!state.open &&
+        (state.hasIntent || (state.message === 'success' && !!state.error)) && (
+          <Button
+            variant='outline'
+            disabled={state.busy}
+            onClick={() => void payment.retry()}
+          >
+            {t('Retry')}
+          </Button>
+        )}
       <LianlianPaymentDialog
         state={state}
         message={message}
-        onCancel={payment.cancel}
+        onClose={payment.close}
+        onRetry={payment.retry}
       />
     </section>
   )

@@ -28,8 +28,6 @@ export const STATIC_I18N_KEYS = [
   'User does not exist',
   'Failed to create order',
   'Order not found.',
-  'This order cannot be cancelled in its current state.',
-  'Failed to cancel the order.',
   'Too many requests',
   'Payment service is temporarily unavailable.',
   'Online payment is not enabled. Please contact the administrator.',

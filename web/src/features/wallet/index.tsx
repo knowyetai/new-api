@@ -86,7 +86,6 @@ function UserWallet(props: WalletProps & { userId?: number }) {
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [billingVersion, setBillingVersion] = useState(0)
-  const [revalidationVersion, setRevalidationVersion] = useState(0)
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -122,20 +121,24 @@ function UserWallet(props: WalletProps & { userId?: number }) {
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
 
-  // A focus read can finish after a newer, post-settlement wallet read.
+  // An initial read can finish after a newer, post-payment wallet read.
   const walletRead = useRef(0)
   const appliedWalletRead = useRef(0)
-  const pendingWalletReads = useRef(0)
+  const pendingWalletReads = useRef(new Set<number>())
   const refreshUser = useCallback(
     async (fresh: boolean) => {
-      if (!fresh && pendingWalletReads.current > 0) return
-      pendingWalletReads.current++
+      const pending = pendingWalletReads.current
+      if (!fresh && pending.size > 0) return
       const read = ++walletRead.current
+      pending.add(read)
       try {
         const response = await getSelf({
           disableDuplicate: fresh,
           timeout: 30_000,
         })
+        if (!pending.has(read)) {
+          throw new CanceledError('The wallet was unmounted')
+        }
         if (!response.success || !Number.isSafeInteger(response.data?.quota)) {
           throw createServerError(response)
         }
@@ -156,8 +159,9 @@ function UserWallet(props: WalletProps & { userId?: number }) {
           }
         }
       } finally {
-        pendingWalletReads.current--
-        if (read === walletRead.current) setUserLoading(false)
+        if (pending.delete(read) && read === walletRead.current) {
+          setUserLoading(false)
+        }
       }
     },
     [userId]
@@ -174,22 +178,18 @@ function UserWallet(props: WalletProps & { userId?: number }) {
     [refreshUser]
   )
 
-  const handleLianlianRefresh = useCallback<LianlianRefresh>(
-    async (reason) => {
-      if (reason === 'revalidate') {
-        setRevalidationVersion((version) => version + 1)
-        await refreshUser(false)
-        return
-      }
-      // Keep settlement recovery until a post-payment balance read succeeds.
-      setBillingVersion((version) => version + 1)
-      await refreshUser(true)
-    },
-    [refreshUser]
-  )
+  const handleLianlianRefresh = useCallback<LianlianRefresh>(async () => {
+    setBillingVersion((version) => version + 1)
+    await refreshUser(true)
+  }, [refreshUser])
 
   useEffect(() => {
+    const pending = pendingWalletReads.current
     void fetchUser(false)
+    return () => {
+      // Invalidate reads across unmounts, including Strict Mode effect replays.
+      pending.clear()
+    }
   }, [fetchUser])
 
   useEffect(() => {
@@ -447,7 +447,6 @@ function UserWallet(props: WalletProps & { userId?: number }) {
 
       <BillingHistoryDialog
         refreshVersion={billingVersion}
-        revalidationVersion={revalidationVersion}
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
       />

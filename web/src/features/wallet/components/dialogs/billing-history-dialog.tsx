@@ -62,14 +62,12 @@ import {
 
 interface BillingHistoryDialogProps {
   refreshVersion?: number
-  revalidationVersion?: number
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function BillingHistoryDialog({
   refreshVersion = 0,
-  revalidationVersion = 0,
   open,
   onOpenChange,
 }: BillingHistoryDialogProps) {
@@ -88,7 +86,7 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory({ enabled: open, refreshVersion, revalidationVersion })
+  } = useBillingHistory({ enabled: open, refreshVersion })
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })

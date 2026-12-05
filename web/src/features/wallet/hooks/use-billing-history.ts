@@ -39,7 +39,6 @@ import type { TopupRecord } from '../types'
 interface UseBillingHistoryOptions {
   enabled?: boolean
   refreshVersion?: number
-  revalidationVersion?: number
   /** Initial page number */
   initialPage?: number
   /** Initial page size */
@@ -52,7 +51,6 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     initialPageSize = 10,
     enabled = true,
     refreshVersion = 0,
-    revalidationVersion = 0,
   } = options
   const isAdmin = useIsAdmin()
 
@@ -63,8 +61,6 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const [keyword, setKeyword] = useState('')
   const debouncedKeyword = useDebounce(keyword)
   const requestIdRef = useRef(0)
-  const lastRefreshVersion = useRef(0)
-  const sharedReads = useRef(new Map<number, number>())
   const [loading, setLoading] = useState(false)
   const [completing, setCompleting] = useState(false)
 
@@ -73,20 +69,10 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
    */
   const fetchBillingHistory = useCallback(async () => {
     const requestId = ++requestIdRef.current
-    // Even a later focus/read must not rejoin a still-pending pre-settlement GET.
-    const fresh =
-      refreshVersion !== lastRefreshVersion.current ||
-      [...sharedReads.current.values()].some(
-        (version) => version < refreshVersion
-      )
-    lastRefreshVersion.current = refreshVersion
-    if (!fresh) sharedReads.current.set(requestId, refreshVersion)
     setLoading(true)
     try {
       const getHistory = isAdmin ? getAllBillingHistory : getUserBillingHistory
-      const response = await getHistory(page, pageSize, debouncedKeyword, {
-        disableDuplicate: fresh,
-      })
+      const response = await getHistory(page, pageSize, debouncedKeyword)
 
       if (requestId !== requestIdRef.current) return
 
@@ -104,12 +90,11 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
       setRecords([])
       setTotal(0)
     } finally {
-      sharedReads.current.delete(requestId)
       if (requestId === requestIdRef.current) {
         setLoading(false)
       }
     }
-  }, [debouncedKeyword, isAdmin, page, pageSize, refreshVersion])
+  }, [debouncedKeyword, isAdmin, page, pageSize])
 
   /**
    * Complete a pending order (admin only)
@@ -172,13 +157,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     if (!enabled || keyword !== debouncedKeyword) return
 
     fetchBillingHistory()
-  }, [
-    debouncedKeyword,
-    enabled,
-    fetchBillingHistory,
-    keyword,
-    revalidationVersion,
-  ])
+  }, [debouncedKeyword, enabled, fetchBillingHistory, keyword, refreshVersion])
 
   return {
     records,
