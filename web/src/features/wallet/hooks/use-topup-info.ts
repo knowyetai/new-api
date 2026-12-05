@@ -193,6 +193,10 @@ export function useTopupInfo() {
         waffo_pay_methods: parseWaffoPayMethods(
           response.data.waffo_pay_methods
         ),
+        lianlian_pay_methods: parsePaymentMethods(
+          response.data.lianlian_pay_methods,
+          0
+        ),
       }
 
       setTopupInfo(processedData)

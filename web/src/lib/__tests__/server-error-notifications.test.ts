@@ -30,6 +30,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { saveModelPricing } from '@/features/model-pricing/api'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
+import { createLianlianPayment } from '@/features/wallet/lianlian-api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { api } from '@/lib/http-client'
 import { createAppQueryClient } from '@/lib/query-client'
@@ -277,9 +278,13 @@ it('handles circular error causes and prioritizes translated stable error codes'
   expect(notify).toHaveBeenCalledTimes(1)
 })
 
-it.each([200, 401])(
-  'refreshes a 401 through the real auth client and only reports a terminal failure (refresh HTTP %i)',
-  async (refreshStatus) => {
+it.each([
+  [200, 1],
+  [401, 1],
+  [200, 2],
+])(
+  'only replays checkout for its initiating user after a 401 (refresh HTTP %i, user %i)',
+  async (refreshStatus, refreshedUserId) => {
     window.history.replaceState({}, '', '/sign-in')
     const original: AuthBundle = {
       access_token: 'expired-access',
@@ -300,27 +305,28 @@ it.each([200, 401])(
     useAuthStore.getState().auth.setBundle(original)
     const fresh = {
       ...original,
+      user: { ...original.user, id: refreshedUserId },
       access_token: 'fresh-access',
       access_expires_at: 2_000_000_000,
     }
     const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
-    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(
-      function (this: XMLHttpRequest) {
-        Object.defineProperties(this, {
-          status: { value: refreshStatus, configurable: true },
-          statusText: { value: 'Refresh response', configurable: true },
-          responseText: {
-            value: JSON.stringify({
-              success: refreshStatus === 200,
-              data: fresh,
-            }),
-            configurable: true,
-          },
-          readyState: { value: 4, configurable: true },
-        })
-        this.onloadend?.(new ProgressEvent('loadend'))
-      }
-    )
+    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      Object.defineProperties(this, {
+        status: { value: refreshStatus, configurable: true },
+        statusText: { value: 'Refresh response', configurable: true },
+        responseText: {
+          value: JSON.stringify({
+            success: refreshStatus === 200,
+            data: fresh,
+          }),
+          configurable: true,
+        },
+        readyState: { value: 4, configurable: true },
+      })
+      this.onloadend?.(new ProgressEvent('loadend'))
+    })
     let requests = 0
     api.defaults.adapter = async (config) => {
       requests++
@@ -335,7 +341,10 @@ it.each([200, 401])(
       }
       expect(config.headers.get('Authorization')).toBe('Bearer fresh-access')
       return {
-        data: { success: true },
+        data: {
+          message: 'success',
+          data: { trade_no: 'ORDER', status: 'pending' },
+        },
         status: 200,
         statusText: 'OK',
         headers: {},
@@ -347,14 +356,22 @@ it.each([200, 401])(
     await client
       .fetchQuery({
         queryKey: ['refresh', refreshStatus],
-        queryFn: () => api.get('/protected'),
+        queryFn: () =>
+          createLianlianPayment(
+            {
+              request_id: 'checkout',
+              payment_method: 'alipay',
+              amount_cents: 1000,
+            },
+            1
+          ),
         retry: false,
       })
       .catch(handleServerError)
     expect(open).toHaveBeenCalledTimes(1)
     expect(open.mock.calls[0][1]).toBe('/api/user/auth/refresh')
     if (refreshStatus === 200) {
-      expect(requests).toBe(2)
+      expect(requests).toBe(refreshedUserId === 1 ? 2 : 1)
       expect(notify).not.toHaveBeenCalled()
       expect(useAuthStore.getState().auth.accessToken).toBe('fresh-access')
     } else {

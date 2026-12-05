@@ -44,6 +44,7 @@ import {
   getMinTopupAmount,
   calculatePresetPricing,
 } from '../lib'
+import type { LianlianRefresh } from '../lib/lianlian-payment'
 import type {
   PaymentMethod,
   PresetAmount,
@@ -52,8 +53,11 @@ import type {
   WaffoPayMethod,
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
+import { LianlianRecharge } from './lianlian-recharge'
 
 interface RechargeFormCardProps {
+  userId?: number
+  onLianlianRefresh?: LianlianRefresh
   topupInfo: TopupInfo | null
   presetAmounts: PresetAmount[]
   selectedPreset: number | null
@@ -84,6 +88,8 @@ interface RechargeFormCardProps {
 }
 
 export function RechargeFormCard({
+  userId,
+  onLianlianRefresh,
   topupInfo,
   presetAmounts,
   selectedPreset,
@@ -135,7 +141,12 @@ export function RechargeFormCard({
     topupInfo?.enable_stripe_topup ||
     enableWaffoTopup ||
     enableWaffoPancakeTopup
-  const hasAnyTopup = hasConfigurableTopup || enableCreemTopup
+  const hasLianlian =
+    topupInfo?.enable_lianlian_topup &&
+    topupInfo.payment_compliance_confirmed !== false &&
+    topupInfo.lianlian_amount_unit === 'CNY_CENT' &&
+    topupInfo.lianlian_pay_methods?.some((method) => method.type === 'alipay')
+  const hasAnyTopup = hasConfigurableTopup || enableCreemTopup || hasLianlian
   const hasStandardPaymentMethods =
     Array.isArray(topupInfo?.pay_methods) && topupInfo.pay_methods.length > 0
   const hasWaffoPaymentMethods =
@@ -216,9 +227,19 @@ export function RechargeFormCard({
       }
       contentClassName='space-y-4 sm:space-y-6'
     >
+      {userId && onLianlianRefresh && (
+        <LianlianRecharge
+          key={userId}
+          enabled={!!hasLianlian}
+          userId={userId}
+          minAmountCents={Number(topupInfo?.lianlian_min_topup) || 1}
+          onRefresh={onLianlianRefresh}
+          onOpenBilling={onOpenBilling}
+        />
+      )}
       {/* Online Topup Section */}
       {hasAnyTopup ? (
-        <div className='space-y-4 sm:space-y-6'>
+        <div className='space-y-4 empty:hidden sm:space-y-6'>
           {hasConfigurableTopup && (
             <>
               {presetAmounts.length > 0 && (

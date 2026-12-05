@@ -45,7 +45,12 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatCNYAmount,
+  formatCurrencyFromUSD,
+  formatQuotaWithCurrency,
+} from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
@@ -56,15 +61,18 @@ import {
 } from '../../lib/billing'
 
 interface BillingHistoryDialogProps {
+  refreshVersion?: number
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function BillingHistoryDialog({
+  refreshVersion = 0,
   open,
   onOpenChange,
 }: BillingHistoryDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const {
     records,
     total,
@@ -78,7 +86,7 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory()
+  } = useBillingHistory({ enabled: open, refreshVersion })
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
@@ -188,6 +196,32 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  const amountOptions = {
+                    digitsLarge: 2,
+                    digitsSmall: 2,
+                    abbreviate: false,
+                    locale,
+                  }
+                  let formattedAmount = formatCurrencyFromUSD(
+                    record.amount,
+                    amountOptions
+                  )
+                  if (record.amount_unit === 'CNY_CENT') {
+                    formattedAmount = formatCNYAmount(
+                      record.amount / 100,
+                      locale
+                    )
+                  } else if (record.amount_unit === 'USD_CENT') {
+                    formattedAmount = formatCurrencyFromUSD(
+                      record.amount / 100,
+                      amountOptions
+                    )
+                  } else if (record.amount_unit === 'QUOTA') {
+                    formattedAmount = formatQuotaWithCurrency(
+                      record.amount,
+                      amountOptions
+                    )
+                  }
                   return (
                     <div
                       key={record.id}
@@ -248,11 +282,7 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {formattedAmount}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -260,7 +290,9 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {record.payment_provider === 'lianlian'
+                              ? formatCNYAmount(record.money, locale)
+                              : formatNumber(record.money)}
                           </div>
                         </div>
                       </div>

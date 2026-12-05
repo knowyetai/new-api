@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CanceledError } from 'axios'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -23,6 +24,9 @@ import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -47,6 +51,7 @@ import {
   getMinTopupAmount,
   dispatchSelectedPayment,
 } from './lib'
+import type { LianlianRefresh } from './lib/lianlian-payment'
 import type {
   UserWalletData,
   PaymentMethod,
@@ -60,6 +65,12 @@ interface WalletProps {
 }
 
 export function Wallet(props: WalletProps) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  return <UserWallet key={userId} {...props} userId={userId} />
+}
+
+function UserWallet(props: WalletProps & { userId?: number }) {
+  const { userId } = props
   const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
@@ -74,6 +85,7 @@ export function Wallet(props: WalletProps) {
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
+  const [billingVersion, setBillingVersion] = useState(0)
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -109,24 +121,75 @@ export function Wallet(props: WalletProps) {
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
 
-  // Fetch and refresh user data
-  const fetchUser = useCallback(async () => {
-    try {
-      setUserLoading(true)
-      const response = await getSelf()
-      if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
+  // An initial read can finish after a newer, post-payment wallet read.
+  const walletRead = useRef(0)
+  const appliedWalletRead = useRef(0)
+  const pendingWalletReads = useRef(new Set<number>())
+  const refreshUser = useCallback(
+    async (fresh: boolean) => {
+      const pending = pendingWalletReads.current
+      if (!fresh && pending.size > 0) return
+      const read = ++walletRead.current
+      pending.add(read)
+      try {
+        const response = await getSelf({
+          disableDuplicate: fresh,
+          timeout: 30_000,
+        })
+        if (!pending.has(read)) {
+          throw new CanceledError('The wallet was unmounted')
+        }
+        if (!response.success || !Number.isSafeInteger(response.data?.quota)) {
+          throw createServerError(response)
+        }
+        const auth = useAuthStore.getState().auth
+        if (
+          !auth.user ||
+          auth.user.id !== userId ||
+          response.data.id !== userId
+        ) {
+          throw new CanceledError('The wallet account changed')
+        }
+        if (read > appliedWalletRead.current) {
+          appliedWalletRead.current = read
+          const wallet = response.data as UserWalletData
+          setUser(wallet)
+          if (fresh && auth.user.quota !== wallet.quota) {
+            auth.setUser({ ...auth.user, quota: wallet.quota })
+          }
+        }
+      } finally {
+        if (pending.delete(read) && read === walletRead.current) {
+          setUserLoading(false)
+        }
       }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
-    } finally {
-      setUserLoading(false)
-    }
-  }, [])
+    },
+    [userId]
+  )
+
+  const fetchUser = useCallback(
+    async (fresh = true) => {
+      try {
+        await refreshUser(fresh)
+      } catch (error) {
+        handleServerError(error)
+      }
+    },
+    [refreshUser]
+  )
+
+  const handleLianlianRefresh = useCallback<LianlianRefresh>(async () => {
+    setBillingVersion((version) => version + 1)
+    await refreshUser(true)
+  }, [refreshUser])
 
   useEffect(() => {
-    fetchUser()
+    const pending = pendingWalletReads.current
+    void fetchUser(false)
+    return () => {
+      // Invalidate reads across unmounts, including Strict Mode effect replays.
+      pending.clear()
+    }
   }, [fetchUser])
 
   useEffect(() => {
@@ -139,7 +202,14 @@ export function Wallet(props: WalletProps) {
   // Initialize topup amount when topup info is loaded
   const topupAmountInitializedRef = useRef(false)
   useEffect(() => {
-    if (topupInfo && !topupAmountInitializedRef.current) {
+    if (
+      topupInfo &&
+      !topupAmountInitializedRef.current &&
+      (topupInfo.enable_online_topup ||
+        topupInfo.enable_stripe_topup ||
+        topupInfo.enable_waffo_topup ||
+        topupInfo.enable_waffo_pancake_topup)
+    ) {
       topupAmountInitializedRef.current = true
       const minTopup = getMinTopupAmount(topupInfo)
       setTopupAmount(minTopup)
@@ -299,6 +369,8 @@ export function Wallet(props: WalletProps) {
             >
               <div id='wallet-add-funds' className='scroll-mt-4'>
                 <RechargeFormCard
+                  userId={userId}
+                  onLianlianRefresh={handleLianlianRefresh}
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
                   selectedPreset={selectedPreset}
@@ -374,6 +446,7 @@ export function Wallet(props: WalletProps) {
       />
 
       <BillingHistoryDialog
+        refreshVersion={billingVersion}
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
       />
