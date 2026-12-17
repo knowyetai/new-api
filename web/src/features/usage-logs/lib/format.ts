@@ -450,6 +450,11 @@ export function formatDuration(
  * translatable instead of being frozen to whatever language was written to DB.
  */
 const AUDIT_TEMPLATES: Record<string, string> = {
+  'mcp.server.manage': 'MCP server management',
+  'mcp.connection.change': 'MCP connection change',
+  'mcp.oauth.complete': 'MCP authorization callback',
+  'mcp.integration.request': 'MCP integration authorization request',
+  'mcp.integration.cancel': 'MCP integration authorization cancelled',
   'token.create': 'API token creation',
   'token.update': 'API token configuration update',
   'token.status_update': 'API token status update',

@@ -483,6 +483,8 @@ var reservedRouteNamespaces = []string{
 	"/errors",
 	"/expenses",
 	"/keys",
+	"/mcp",
+	"/mcp-marketplace",
 	"/models",
 	"/playground",
 	"/profile",

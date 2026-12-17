@@ -205,6 +205,32 @@ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	)
 }
 
+// The pre-authentication ceiling is deliberately wider than the user budgets.
+// An engine's egress IP must not consume the dashboard's global API budget.
+func MCPIngressRateLimit() gin.HandlerFunc {
+	return rateLimitFactory(max(1, common.GetEnvOrDefault("MCP_IP_RATE_LIMIT", 3600)), 60, "MCP-IP")
+}
+
+func MCPToolRateLimit() gin.HandlerFunc {
+	return userRateLimitFactory(max(1, common.GetEnvOrDefault("MCP_TOOL_RATE_LIMIT", 300)), 60, "MCP-TOOL")
+}
+
+// Dashboard and integration requests share budgets per connection owner.
+func MCPManagementRateLimit() gin.HandlerFunc {
+	read := userRateLimitFactory(max(1, common.GetEnvOrDefault("MCP_READ_RATE_LIMIT", 300)), 60, "MCP-READ")
+	write := userRateLimitFactory(60, 60, "MCP")
+	return func(c *gin.Context) {
+		if c.Request.Method == http.MethodGet {
+			read(c)
+		} else {
+			write(c)
+		}
+		if c.IsAborted() && c.Writer.Status() == http.StatusTooManyRequests {
+			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests"))
+		}
+	}
+}
+
 func DownloadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
 }

@@ -88,6 +88,8 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface SystemStatus {
+  mcp_enabled?: boolean
+  mcp_embed_origins?: string[]
   success?: boolean
   message?: string
   data?: {
