@@ -1,0 +1,339 @@
+package mcp
+
+import (
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/google/uuid"
+	"golang.org/x/net/http/httpguts"
+	"gorm.io/gorm"
+)
+
+type ServerInput struct {
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Type        string             `json:"type"`
+	URL         string             `json:"url"`
+	AuthMode    string             `json:"auth_mode"`
+	Timeout     int                `json:"timeout"`
+	Enabled     bool               `json:"enabled"`
+	Revision    string             `json:"revision"`
+	Headers     *map[string]string `json:"headers"`
+	Client      *OAuthClient       `json:"oauth_client"`
+}
+
+type ServerView struct {
+	Headers             map[string]string `json:"headers,omitempty"`
+	ID                  string            `json:"id"`
+	Source              string            `json:"source"`
+	Description         string            `json:"description"`
+	AuthorizationStatus string            `json:"authorization_status"`
+	Name                string            `json:"name"`
+	Type                string            `json:"type"`
+	GatewayURL          string            `json:"gateway_url"`
+	Status              string            `json:"status"`
+	URL                 string            `json:"url,omitempty"`
+	AuthMode            string            `json:"auth_mode,omitempty"`
+	Timeout             int               `json:"timeout,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Revision            string            `json:"revision,omitempty"`
+	HasConnection       bool              `json:"has_connection"`
+}
+
+type ServerPage struct {
+	Items     []ServerView `json:"items"`
+	Total     int64        `json:"total"`
+	MineTotal int64        `json:"mine_total"`
+}
+
+func ListServers(userID int, scope string, page int, search string) (*ServerPage, error) {
+	base, err := PublicURL()
+	if err != nil {
+		return nil, err
+	}
+	query := model.DB.Model(&model.MCPServer{})
+	result := &ServerPage{Items: []ServerView{}}
+	columns := []string{"id", "owner_user_id", "name", "description", "enabled", "revision", "edit_revision"}
+	if scope == "admin" {
+		query = query.Where("owner_user_id = 0")
+		columns = append(columns, "url")
+	} else {
+		columns = append(columns, "auth_mode")
+		membership := model.DB.Model(&model.MCPUserConnection{}).Select("server_id").Where("user_id = ?", userID)
+		mine := model.DB.Model(&model.MCPServer{}).Where("id IN (?) AND (owner_user_id = 0 OR owner_user_id = ?)", membership, userID)
+		if err = mine.Session(&gorm.Session{}).Count(&result.MineTotal).Error; err != nil {
+			return nil, DatabaseUnavailable()
+		}
+		if scope == "mine" {
+			query = mine
+		} else {
+			query = query.Where("owner_user_id = 0 AND enabled = ?", true)
+		}
+	}
+	if search != "" {
+		query = query.Where("name LIKE ?", "%"+search+"%")
+	}
+	if scope == "mine" && search == "" {
+		result.Total = result.MineTotal
+	} else if err = query.Count(&result.Total).Error; err != nil {
+		return nil, DatabaseUnavailable()
+	}
+	var servers []model.MCPServer
+	if err = query.Select(columns).Order("owner_user_id DESC, created_at DESC, id").Offset((page - 1) * 50).Limit(50).Find(&servers).Error; err != nil {
+		return nil, DatabaseUnavailable()
+	}
+	var byServer map[string]*model.MCPUserConnection
+	if scope != "admin" && len(servers) > 0 {
+		ids := make([]string, 0, len(servers))
+		for _, server := range servers {
+			ids = append(ids, server.ID)
+		}
+		var connections []model.MCPUserConnection
+		if err = model.DB.Select("id", "server_id", "server_revision", "enabled", "auth_status", "grant_cipher").
+			Where("user_id = ? AND server_id IN ?", userID, ids).Find(&connections).Error; err != nil {
+			return nil, DatabaseUnavailable()
+		}
+		byServer = make(map[string]*model.MCPUserConnection, len(connections))
+		for i := range connections {
+			byServer[connections[i].ServerID] = &connections[i]
+		}
+	}
+	for i := range servers {
+		view := serverView(&servers[i], byServer[servers[i].ID], base)
+		if scope == "admin" || servers[i].OwnerUserID == userID {
+			view.Revision = servers[i].ManagementRevision()
+		}
+		if scope == "admin" {
+			view.URL = servers[i].URL
+		}
+		result.Items = append(result.Items, view)
+	}
+	return result, nil
+}
+
+func serverView(server *model.MCPServer, row *model.MCPUserConnection, base string) ServerView {
+	view := ServerView{ID: server.ID, Name: server.Name, Description: server.Description, Source: "marketplace", Type: "streamable-http", GatewayURL: base + "/mcp/" + server.ID,
+		Enabled: server.Enabled, Status: "disconnected", AuthorizationStatus: "unauthorized"}
+	if server.OwnerUserID != 0 {
+		view.Source = "personal"
+	}
+	if row != nil {
+		view.HasConnection = true
+		view.AuthorizationStatus = connectionAuthorization(server, row)
+		switch view.AuthorizationStatus {
+		case "authorized", "not_required":
+			view.Status = "paused"
+			if row.Enabled {
+				view.Status = "connected"
+			}
+		case "reauthorize":
+			view.Status = "reauthorize"
+		}
+	}
+	if !server.Enabled {
+		view.Status = "unavailable"
+	}
+	return view
+}
+
+// ownerID is zero for the administrator's catalog, or the authenticated owner.
+func ServerDetails(id string, ownerID int) (*ServerView, error) {
+	server, err := model.GetMCPServer(id)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, DatabaseUnavailable()
+	}
+	if err != nil || server.OwnerUserID != ownerID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	base, err := PublicURL()
+	if err != nil {
+		return nil, err
+	}
+	view := serverView(server, nil, base)
+	view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.ManagementRevision()
+	if server.HeadersCipher != "" {
+		var headers map[string]string
+		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
+			return nil, err
+		}
+		view.Headers = headers
+	}
+	return &view, nil
+}
+
+func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPServer, error) {
+	input.Name, input.URL = strings.TrimSpace(input.Name), strings.TrimSpace(input.URL)
+	input.Description = strings.TrimSpace(input.Description)
+	if utf8.RuneCountInString(input.Description) > 500 {
+		return nil, fail(400, "MCP description must not exceed 500 characters.")
+	}
+	if input.Name == "" || utf8.RuneCountInString(input.Name) > 200 {
+		return nil, fail(400, "MCP server name must contain 1 to 200 characters.")
+	}
+	if input.Type != "" && input.Type != "streamable-http" && input.Type != "http" {
+		return nil, fail(400, "Only Streamable HTTP MCP servers are supported.")
+	}
+	if _, err := endpoint(input.URL); err != nil {
+		return nil, err
+	}
+	if input.Timeout == 0 {
+		input.Timeout = 60
+	}
+	if input.Timeout < 1 || input.Timeout > 600 {
+		return nil, fail(400, "MCP timeout must be between 1 and 600 seconds.")
+	}
+	if input.AuthMode == "" {
+		input.AuthMode = "auto"
+	}
+	if !slices.Contains([]string{"auto", "oauth", "headers", "none"}, input.AuthMode) {
+		return nil, fail(400, "Invalid MCP authentication mode.")
+	}
+	server := &model.MCPServer{}
+	if existing == nil {
+		server.ID = common.GetUUID()
+	} else {
+		*server = *existing
+	}
+	if existing != nil && (existing.URL != input.URL || existing.AuthMode != input.AuthMode) {
+		server.HeadersCipher, server.ClientCipher = "", ""
+	}
+	server.Name, server.URL, server.AuthMode, server.Timeout, server.Enabled = input.Name, input.URL, input.AuthMode, input.Timeout, input.Enabled
+	server.Description = input.Description
+	if input.Headers != nil {
+		headers := make(map[string]string)
+		for name, value := range *input.Headers {
+			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+			if !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(value) || len(value) > 8192 || len(headers) >= 32 ||
+				slices.Contains([]string{"Host", "Cookie", "Content-Length", "Content-Type", "Accept", "Connection", "Transfer-Encoding", "Upgrade", "Trailer", "Te", "Keep-Alive", "Proxy-Authorization", "Proxy-Connection", "Forwarded", "Origin"}, name) || strings.HasPrefix(name, "Mcp-") || strings.HasPrefix(name, "X-Forwarded-") || strings.HasPrefix(name, "Sec-") {
+				return nil, fail(400, "Invalid or reserved MCP header.")
+			}
+			if _, exists := headers[name]; exists {
+				return nil, fail(400, "Duplicate MCP header.")
+			}
+			headers[name] = value
+		}
+		var saved map[string]string
+		if open(server.HeadersCipher, "headers:"+server.ID, &saved) != nil || !maps.Equal(saved, headers) {
+			server.HeadersCipher = ""
+			if len(headers) > 0 {
+				var err error
+				server.HeadersCipher, err = seal(headers, "headers:"+server.ID)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if input.Client != nil {
+		if input.Client.ID == "" {
+			server.ClientCipher = ""
+		} else {
+			if _, err := endpoint(input.Client.Issuer); err != nil {
+				return nil, err
+			}
+			if len(input.Client.ID) > 4096 || len(input.Client.Secret) > 8192 || !slices.Contains([]string{"none", "client_secret_post", "client_secret_basic"}, input.Client.Method) || input.Client.Method != "none" && input.Client.Secret == "" {
+				return nil, fail(400, "Invalid MCP OAuth client configuration.")
+			}
+			input.Client.Registered = false
+			var saved OAuthClient
+			if open(server.ClientCipher, "client:"+server.ID, &saved) != nil || saved != *input.Client {
+				var err error
+				server.ClientCipher, err = seal(input.Client, "client:"+server.ID)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if input.AuthMode == "oauth" && server.HeadersCipher != "" {
+		var headers map[string]string
+		if err := open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
+			return nil, err
+		}
+		if headers["Authorization"] != "" {
+			return nil, fail(400, "OAuth mode cannot use a shared Authorization header.")
+		}
+	}
+	// Availability and timeout are live operational settings. Only changes to
+	// the upstream identity or credentials invalidate existing user grants.
+	if existing == nil || server.URL != existing.URL || server.AuthMode != existing.AuthMode ||
+		server.HeadersCipher != existing.HeadersCipher || server.ClientCipher != existing.ClientCipher {
+		server.Revision = uuid.NewString()
+	}
+	return server, nil
+}
+
+func ImportServers(data []byte) ([]*model.MCPServer, error) {
+	var config struct {
+		Servers map[string]map[string]any `json:"mcpServers"`
+	}
+	if common.Unmarshal(data, &config) != nil || len(config.Servers) == 0 || len(config.Servers) > 50 {
+		return nil, fail(400, "Provide a JSON mcpServers object containing 1 to 50 servers.")
+	}
+	rows := make([]*model.MCPServer, 0, len(config.Servers))
+	for name, values := range config.Servers {
+		for key := range values {
+			if !slices.Contains([]string{"type", "url", "headers", "timeout"}, key) {
+				return nil, fail(400, "Unsupported MCP configuration field.")
+			}
+		}
+		encoded, err := common.Marshal(values)
+		if err != nil {
+			return nil, err
+		}
+		var input ServerInput
+		if common.Unmarshal(encoded, &input) != nil {
+			return nil, fail(400, "Invalid MCP configuration.")
+		}
+		input.Name, input.Enabled = name, true
+
+		row, err := NormalizeServer(input, nil)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+func CreateServers(rows []*model.MCPServer) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&rows).Error; err != nil {
+			return err
+		}
+		for _, server := range rows {
+			if server.OwnerUserID == 0 {
+				continue
+			}
+			row := model.MCPUserConnection{ID: uuid.NewString(), UserID: server.OwnerUserID, ServerID: server.ID, ServerRevision: server.Revision, Revision: uuid.NewString()}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ConnectionStatus never includes upstream configuration or credentials.
+func ConnectionStatus(userID int, server *model.MCPServer) (ServerView, error) {
+	base, err := PublicURL()
+	if err != nil {
+		return ServerView{}, err
+	}
+	row, err := model.GetMCPConnection(userID, server.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		row = nil
+	} else if err != nil {
+		return ServerView{}, DatabaseUnavailable()
+	}
+	return serverView(server, row, base), nil
+}
