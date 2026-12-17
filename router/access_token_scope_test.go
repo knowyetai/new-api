@@ -37,6 +37,14 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
+	"GET /api/mcp/oauth/client/:id",
+	"GET /api/mcp/oauth/callback/:id",
+
+	// MCP backend routes authenticate the user key bound to the OAuth identity.
+	"GET /api/integrations/mcp/connections",
+	"GET /api/integrations/mcp/connections/:id",
+	"POST /api/integrations/mcp/embed-ticket",
+	"OPTIONS /api/integrations/mcp/*path", // Preflights are rejected before authentication.
 
 	// Anonymous account entry points.
 	"GET /api/verification",
@@ -92,6 +100,7 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	require.NotPanics(t, func() {
 		SetApiRouter(engine)
 		SetDashboardRouter(engine)
+		SetMCPRouter(engine)
 		SetRelayRouter(engine)
 		SetTaskPluginProtocolRouter(engine)
 		SetVideoRouter(engine)
@@ -161,6 +170,10 @@ func TestAccessTokenCatalogCoversEveryPermission(t *testing.T) {
 		}
 	}
 	for _, permission := range authz.AllPermissions() {
+		if permission.Resource == "mcp" {
+			assert.False(t, scopes[service.AccessTokenScopeOf(permission)], "session-only MCP permissions must not be grantable to PATs")
+			continue
+		}
 		assert.True(t, scopes[service.AccessTokenScopeOf(permission)], "root catalog lacks %s", service.AccessTokenScopeOf(permission))
 	}
 	for resource, count := range resources {
