@@ -19,6 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // MCP configuration and API validation.
+  'Header names must be unique and cannot be empty when a value is entered.',
+  'Invalid MCP protocol response.',
+  'Invalid MCP headers.',
+  'MCP description must not exceed 500 characters.',
+  'Unsupported MCP protocol version.',
+
   // Legacy LianLian API error reasons normalized by the wallet adapter.
   'LianLian rejected the payment order.',
   'The payment request ID is invalid.',
@@ -926,6 +933,15 @@ export const STATIC_I18N_KEYS = [
   'Created an access token',
   'Revoked an access token',
   'Renamed an access token',
+  // MCP audit templates.
+  'MCP server management',
+  'MCP connection change',
+  'MCP authorization callback',
+  'MCP integration authorization request',
+  'MCP integration authorization cancelled',
+  'MCP upstream access denied.',
+  'MCP upstream request failed.',
+  'MCP upstream request timed out.',
   // Audit detail labels for access token grants and account operations.
   '{{count}} permissions',
   '{{count}} permissions are no longer available',
