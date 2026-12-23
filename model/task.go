@@ -13,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+
+	"gorm.io/gorm"
 )
 
 type TaskStatus string
@@ -398,43 +400,47 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
-func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
+// TaskPollScope partitions the unfinished queue before applying any limit.
+// The default worker excludes every platform with its own polling schedule.
+type TaskPollScope struct {
+	Platform constant.TaskPlatform
+	Exclude  []constant.TaskPlatform
+}
+
+func (scope TaskPollScope) unfinished() *gorm.DB {
+	q := DB.Model(&Task{}).Where("progress != ?", "100%").
+		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess})
+	if scope.Platform != "" {
+		return q.Where("platform = ?", scope.Platform)
+	}
+	if len(scope.Exclude) > 0 {
+		q = q.Where("(platform IS NULL OR platform NOT IN ?)", scope.Exclude)
+	}
+	return q
+}
+
+func (scope TaskPollScope) TimedOut(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("progress != ?", "100%").
-		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
-		Where("submit_time < ?", cutoffUnix).
-		Order("submit_time").
-		Limit(limit).
-		Find(&tasks).Error
+	err := scope.unfinished().Where("submit_time < ?", cutoffUnix).
+		Order("submit_time").Limit(limit).Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
 	return tasks
 }
 
-func GetAllUnFinishSyncTasks(limit int) []*Task {
+func (scope TaskPollScope) Unfinished(limit int) []*Task {
 	var tasks []*Task
-	var err error
-	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
-	if err != nil {
+	if err := scope.unfinished().Limit(limit).Order("id").Find(&tasks).Error; err != nil {
 		return nil
 	}
 	return tasks
 }
 
-// HasUnfinishedSyncTasks reports whether at least one async (Suno/video) task is
-// still in progress. It is a cheap existence check (LIMIT 1) used to decide
-// whether the async_task_poll system task needs to run; when no task is pending
-// the scheduler skips creating a row entirely.
-func HasUnfinishedSyncTasks() bool {
+// HasUnfinished avoids creating a system task and lock on idle ticks.
+func (scope TaskPollScope) HasUnfinished() bool {
 	var id int64
-	err := DB.Model(&Task{}).
-		Where("progress != ?", "100%").
-		Where("status != ?", TaskStatusFailure).
-		Where("status != ?", TaskStatusSuccess).
-		Limit(1).
-		Pluck("id", &id).Error
+	err := scope.unfinished().Limit(1).Pluck("id", &id).Error
 	return err == nil && id != 0
 }
 
