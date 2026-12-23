@@ -26,7 +26,9 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
-	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
+	for _, poll := range service.TaskPollingSchedules() {
+		service.RegisterSystemTaskHandler(asyncTaskPollHandler{poll})
+	}
 	service.RegisterSystemTaskHandler(lianlianReconcileHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 }
@@ -187,23 +189,19 @@ func (midjourneyPollHandler) Run(ctx context.Context, task *model.SystemTask, ru
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
 
-// asyncTaskPollHandler runs one async-task (Suno/video) polling pass per
-// scheduled run. Like midjourneyPollHandler, Enabled() folds in the unfinished
-// task existence check so an idle system schedules no rows.
-type asyncTaskPollHandler struct{}
-
-func (asyncTaskPollHandler) Type() string { return model.SystemTaskTypeAsyncTaskPoll }
-
-func (asyncTaskPollHandler) Enabled() bool {
-	return constant.UpdateTask && model.HasUnfinishedSyncTasks()
+// Each polling schedule has a separate system task type and database lease.
+type asyncTaskPollHandler struct {
+	service.TaskPollingSchedule
 }
 
-func (asyncTaskPollHandler) Interval() time.Duration { return 15 * time.Second }
+func (h asyncTaskPollHandler) Enabled() bool {
+	return constant.UpdateTask && h.Scope.HasUnfinished()
+}
 
 func (asyncTaskPollHandler) NewPayload() any { return nil }
 
-func (asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	summary := service.RunTaskPollingOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
+func (h asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	summary := service.RunTaskPollingOnce(ctx, h.Scope, service.NewSystemTaskProgressReporter(task, runnerID))
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
 

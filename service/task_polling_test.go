@@ -740,7 +740,7 @@ func TestRunTaskPollingOnceDoesNotRefundHistoricalFailedTask(t *testing.T) {
 	}
 	t.Cleanup(func() { GetTaskAdaptorFunc = previousFactory })
 
-	summary := RunTaskPollingOnce(context.Background(), nil)
+	summary := RunTaskPollingOnce(context.Background(), model.TaskPollScope{}, nil)
 
 	assert.Zero(t, summary.UnfinishedTasks)
 	assert.Equal(t, initialQuota, getUserQuota(t, userID))
@@ -775,7 +775,7 @@ func TestSweepTimedOutTasksHonorsRefundRolloutBoundary(t *testing.T) {
 	constant.TaskTimeoutMinutes = 1
 	t.Cleanup(func() { constant.TaskTimeoutMinutes = previousTimeout })
 
-	sweepTimedOutTasks(context.Background())
+	sweepTimedOutTasks(context.Background(), model.TaskPollScope{})
 
 	var reloadedLegacy model.Task
 	var reloadedModern model.Task
@@ -813,7 +813,7 @@ func TestSweepTimedOutTasksAtTheDefaultDeadline(t *testing.T) {
 	constant.TaskTimeoutMinutes = 4320
 	t.Cleanup(func() { constant.TaskTimeoutMinutes = previousTimeout })
 
-	sweepTimedOutTasks(context.Background())
+	sweepTimedOutTasks(context.Background(), model.TaskPollScope{})
 
 	var reloadedRunning, reloadedStuck model.Task
 	require.NoError(t, model.DB.First(&reloadedRunning, running.ID).Error)
@@ -1156,7 +1156,126 @@ func TestTaskReportsOnceAtTheFinalState(t *testing.T) {
 	t.Cleanup(func() { constant.TaskTimeoutMinutes = previousTimeout })
 	timedOut := newTask("times_out", true)
 	require.NoError(t, model.DB.Model(&model.Task{}).Where("id = ?", timedOut.ID).Update("submit_time", time.Now().Add(-time.Hour).Unix()).Error)
-	sweepTimedOutTasks(context.Background())
-	sweepTimedOutTasks(context.Background())
+	sweepTimedOutTasks(context.Background(), model.TaskPollScope{})
+	sweepTimedOutTasks(context.Background(), model.TaskPollScope{})
 	assert.Equal(t, []string{"report_once:SUCCESS", "fails:FAILURE", "times_out:FAILURE"}, reported)
+}
+
+func TestPluginPollSchedules(t *testing.T) {
+	t.Setenv("TASK_PLUGIN_POLL_INTERVALS", "")
+	schedules := TaskPollingSchedules()
+	require.Len(t, schedules, 2)
+	assert.Equal(t, model.SystemTaskTypeAsyncTaskPoll, schedules[0].Type())
+	assert.Equal(t, 15*time.Second, schedules[0].Interval())
+	assert.Equal(t, constant.TaskPlatform("knowyet_oxr"), schedules[1].Scope.Platform)
+	assert.Equal(t, 2*time.Second, schedules[1].Interval())
+
+	for _, raw := range []string{"{}", "invalid", `{"broken key":1,"zero":0,"overflow":3601}`} {
+		t.Setenv("TASK_PLUGIN_POLL_INTERVALS", raw)
+		fallback := TaskPollingSchedules()
+		require.Len(t, fallback, 1)
+		assert.Empty(t, fallback[0].Scope.Exclude)
+	}
+	t.Setenv("TASK_PLUGIN_POLL_INTERVALS", `{"alpha":3,"beta":30,"bad":-1}`)
+	custom := TaskPollingSchedules()
+	require.Len(t, custom, 3)
+	assert.ElementsMatch(t, []constant.TaskPlatform{"alpha", "beta"}, custom[0].Scope.Exclude)
+	intervals := map[constant.TaskPlatform]time.Duration{}
+	for _, poll := range custom[1:] {
+		intervals[poll.Scope.Platform] = poll.Interval()
+	}
+	assert.Equal(t, 3*time.Second, intervals["alpha"])
+	assert.Equal(t, 30*time.Second, intervals["beta"])
+}
+
+func TestPluginPollQueueIsolatedBeforeLimit(t *testing.T) {
+	truncate(t)
+	t.Setenv("TASK_PLUGIN_POLL_INTERVALS", `{"ocr":2}`)
+	schedules := TaskPollingSchedules()
+	require.Len(t, schedules, 2)
+	slow, fast := schedules[0].Scope, schedules[1].Scope
+	savedLimit, savedTimeout, savedFactory := constant.TaskQueryLimit, constant.TaskTimeoutMinutes, GetTaskAdaptorFunc
+	t.Cleanup(func() {
+		constant.TaskQueryLimit, constant.TaskTimeoutMinutes, GetTaskAdaptorFunc = savedLimit, savedTimeout, savedFactory
+	})
+	constant.TaskQueryLimit, constant.TaskTimeoutMinutes = 1, 0
+	adaptor := &taskPollingFetchAdaptor{}
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
+	seedTaskPollingChannel(t, 201, true)
+	seedTaskPollingChannel(t, 202, true)
+	video := seedPollingTask(t, 201, "video", "video_up")
+	assert.False(t, fast.HasUnfinished())
+	ocr := seedPollingTask(t, 202, "document", "document_up")
+	require.NoError(t, model.DB.Model(ocr).Update("platform", "ocr").Error)
+	require.True(t, fast.HasUnfinished())
+	require.True(t, slow.HasUnfinished())
+
+	// The older video occupies the entire default batch. It cannot hide the
+	// document or be re-polled by the faster worker.
+	ctx := context.Background()
+	require.Equal(t, 1, RunTaskPollingOnce(ctx, fast, nil).UnfinishedTasks)
+	assert.Equal(t, []string{"document_up"}, adaptor.fetchedTaskIDs())
+	require.Equal(t, 1, RunTaskPollingOnce(ctx, slow, nil).UnfinishedTasks)
+	assert.Equal(t, []string{"document_up", "video_up"}, adaptor.fetchedTaskIDs())
+	require.NoError(t, model.DB.Model(video).Update("status", model.TaskStatusSuccess).Error)
+	assert.False(t, slow.HasUnfinished())
+	assert.True(t, fast.HasUnfinished())
+	require.NoError(t, model.DB.Model(ocr).Update("status", model.TaskStatusFailure).Error)
+	assert.False(t, fast.HasUnfinished())
+}
+
+func TestPluginPollTimeoutOnlyRefundsItsOwnQueue(t *testing.T) {
+	truncate(t)
+	t.Setenv("TASK_PLUGIN_POLL_INTERVALS", `{"ocr":2}`)
+	schedules := TaskPollingSchedules()
+	saved := constant.TaskTimeoutMinutes
+	constant.TaskTimeoutMinutes = 1
+	t.Cleanup(func() { constant.TaskTimeoutMinutes = saved })
+	seedUser(t, 405, 10000)
+	for _, platform := range []constant.TaskPlatform{"ocr", "kling"} {
+		task := makeTask(405, 0, 100, 0, BillingSourceWallet, 0)
+		task.TaskID = "expired_" + string(platform)
+		task.Platform = platform
+		task.SubmitTime = time.Now().Unix() - 120
+		require.NoError(t, model.DB.Create(task).Error)
+	}
+	ctx := context.Background()
+	sweepTimedOutTasks(ctx, schedules[1].Scope)
+	sweepTimedOutTasks(ctx, schedules[1].Scope)
+	assert.Equal(t, 10100, getUserQuota(t, 405))
+	assert.True(t, schedules[0].Scope.HasUnfinished())
+	assert.False(t, schedules[1].Scope.HasUnfinished())
+	sweepTimedOutTasks(ctx, schedules[0].Scope)
+	assert.Equal(t, 10200, getUserQuota(t, 405))
+}
+
+func TestPluginPollLeaseAndCadence(t *testing.T) {
+	truncate(t)
+	t.Setenv("TASK_PLUGIN_POLL_INTERVALS", `{"ocr":2}`)
+	poll := TaskPollingSchedules()[1]
+	h := &stubScheduledHandler{taskType: poll.Type(), interval: poll.Interval(), enabled: true}
+	withSystemTaskRegistry(t, h)
+	// The general scheduler never enqueues a duplicate on its own tick.
+	runSystemTaskScheduler()
+	require.Zero(t, countSystemTasks(t, h.Type()))
+	dedicated := []SystemTaskHandler{h}
+	require.True(t, scheduleSystemTasks(dedicated))
+	require.True(t, scheduleSystemTasks(dedicated))
+	require.EqualValues(t, 1, countSystemTasks(t, h.Type()))
+	task, err := model.GetLatestSystemTask(h.Type())
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	_, claimed, err := model.ClaimSystemTask(task.ID, h.Type(), "master-one", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	_, claimed, err = model.ClaimSystemTask(task.ID, h.Type(), "master-two", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	require.False(t, scheduleSystemTasks(dedicated))
+	require.NoError(t, model.FinishSystemTask(task.TaskID, "master-one", model.SystemTaskStatusSucceeded, nil, ""))
+	// A recently finished fetch started over two seconds ago. Waiting
+	// another full interval after completion would skip the next poll.
+	require.NoError(t, model.DB.Model(task).UpdateColumn("created_at", common.GetTimestamp()-3).Error)
+	assert.True(t, scheduleSystemTasks(dedicated))
+	assert.EqualValues(t, 2, countSystemTasks(t, h.Type()))
 }

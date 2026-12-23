@@ -16,6 +16,7 @@ import (
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -96,12 +97,12 @@ func reportFailedTasks(tasks []*model.Task, reason string) {
 // sweepTimedOutTasks 在主轮询之前独立清理超时任务。
 // 每次最多处理 100 条，剩余的下个周期继续处理。
 // 使用 per-task CAS (UpdateWithStatus) 防止覆盖被正常轮询已推进的任务。
-func sweepTimedOutTasks(ctx context.Context) {
+func sweepTimedOutTasks(ctx context.Context, scope model.TaskPollScope) {
 	if constant.TaskTimeoutMinutes <= 0 {
 		return
 	}
 	cutoff := time.Now().Unix() - int64(constant.TaskTimeoutMinutes)*60
-	tasks := model.GetTimedOutUnfinishedTasks(cutoff, 100)
+	tasks := scope.TimedOut(cutoff, 100)
 	if len(tasks) == 0 {
 		return
 	}
@@ -148,6 +149,47 @@ func sweepTimedOutTasks(ctx context.Context) {
 	}
 }
 
+// TaskPollingSchedule is fixed at startup. All masters must use the same
+// partition so each platform has exactly one system task type and lease.
+type TaskPollingSchedule struct {
+	Scope    model.TaskPollScope
+	interval time.Duration
+}
+
+func (s TaskPollingSchedule) Type() string {
+	if s.Scope.Platform == "" {
+		return model.SystemTaskTypeAsyncTaskPoll
+	}
+	return model.SystemTaskTypeAsyncTaskPoll + ":" + string(s.Scope.Platform)
+}
+
+func (s TaskPollingSchedule) Interval() time.Duration { return s.interval }
+
+// TaskPollingSchedules keeps the original queue for all unlisted platforms.
+// An explicit empty object restores the single 15-second queue.
+func TaskPollingSchedules() []TaskPollingSchedule {
+	raw := common.GetEnvOrDefaultString("TASK_PLUGIN_POLL_INTERVALS", `{"knowyet_oxr":2}`)
+	var intervals map[string]int
+	if err := common.UnmarshalJsonStr(raw, &intervals); err != nil || intervals == nil {
+		common.SysError("Invalid TASK_PLUGIN_POLL_INTERVALS, using the default task queue")
+		intervals = nil
+	}
+	schedules := []TaskPollingSchedule{{interval: systemTaskSchedulerInterval}}
+	for key, seconds := range intervals {
+		if !jsplugin.ValidPluginKey(key) || seconds < 1 || seconds > 3600 {
+			common.SysError("Ignoring invalid task plugin poll interval: expected a plugin key and 1 to 3600 seconds")
+			continue
+		}
+		platform := constant.TaskPlatform(key)
+		schedules[0].Scope.Exclude = append(schedules[0].Scope.Exclude, platform)
+		schedules = append(schedules, TaskPollingSchedule{
+			Scope:    model.TaskPollScope{Platform: platform},
+			interval: time.Duration(seconds) * time.Second,
+		})
+	}
+	return schedules
+}
+
 // TaskPollSummary is the result recorded on an async_task_poll system task row,
 // summarizing one polling pass.
 type TaskPollSummary struct {
@@ -161,7 +203,7 @@ type TaskPollSummary struct {
 // when the lease is lost) and, when report is non-nil, reports progress as
 // (processedPlatforms, totalPlatforms). It returns immediately if the task
 // adaptor factory has not been wired yet, to avoid a nil call during startup.
-func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) TaskPollSummary {
+func RunTaskPollingOnce(ctx context.Context, scope model.TaskPollScope, report func(processed, total int)) TaskPollSummary {
 	summary := TaskPollSummary{}
 	if GetTaskAdaptorFunc == nil {
 		return summary
@@ -171,8 +213,8 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 	}
 
 	common.SysLog(common.LogText("task progress polling started"))
-	sweepTimedOutTasks(ctx)
-	allTasks := model.GetAllUnFinishSyncTasks(constant.TaskQueryLimit)
+	sweepTimedOutTasks(ctx, scope)
+	allTasks := scope.Unfinished(constant.TaskQueryLimit)
 	summary.UnfinishedTasks = len(allTasks)
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
 	for _, t := range allTasks {

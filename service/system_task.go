@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,6 +126,24 @@ func StartSystemTaskRunner() {
 	systemTaskRunnerOnce.Do(func() {
 		if !common.IsMasterNode {
 			return
+		}
+
+		// Only the independently scheduled plugin queues need shorter ticks.
+		// Leave the idle runner, ordinary task polling and maintenance at 15s.
+		for _, handler := range registeredSystemTaskHandlers() {
+			scheduled, ok := handler.(ScheduledSystemTaskHandler)
+			if !ok || !isPluginPoll(scheduled) {
+				continue
+			}
+			gopool.Go(func() {
+				ticker := time.NewTicker(scheduled.Interval())
+				defer ticker.Stop()
+				for range ticker.C {
+					if scheduleSystemTasks([]SystemTaskHandler{scheduled}) {
+						notifySystemTaskRunner()
+					}
+				}
+			})
 		}
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
@@ -262,8 +282,17 @@ func runSystemTaskClaimPass(runnerID string) {
 // row. The task active_key unique index deduplicates concurrent creation while
 // the per-type lock guarantees only one runner executes the task.
 func runSystemTaskScheduler() {
+	scheduleSystemTasks(slices.DeleteFunc(registeredSystemTaskHandlers(), isPluginPoll))
+}
+
+func isPluginPoll(handler SystemTaskHandler) bool {
+	return strings.HasPrefix(handler.Type(), model.SystemTaskTypeAsyncTaskPoll+":")
+}
+
+// scheduleSystemTasks returns whether a worker should wake up to claim work.
+func scheduleSystemTasks(handlers []SystemTaskHandler) bool {
 	now := common.GetTimestamp()
-	handlers := registeredSystemTaskHandlers()
+	pending := false
 	scheduledHandlers := make([]ScheduledSystemTaskHandler, 0, len(handlers))
 	taskTypes := make([]string, 0, len(handlers))
 	for _, handler := range handlers {
@@ -277,15 +306,25 @@ func runSystemTaskScheduler() {
 	latestTasks, err := model.GetLatestSystemTasks(taskTypes)
 	if err != nil {
 		logger.LogWarn(context.Background(), common.LogText("system task scheduler query failed: %v", err))
-		return
+		return false
 	}
 	for _, scheduled := range scheduledHandlers {
 		latest := latestTasks[scheduled.Type()]
 		if latest != nil {
-			if latest.Status == model.SystemTaskStatusPending || latest.Status == model.SystemTaskStatusRunning {
-				continue // an active row already exists
+			if latest.Status == model.SystemTaskStatusPending {
+				pending = true
+				continue
 			}
-			if now-latest.UpdatedAt < int64(scheduled.Interval().Seconds()) {
+			if latest.Status == model.SystemTaskStatusRunning {
+				continue
+			}
+			last := latest.UpdatedAt
+			if isPluginPoll(scheduled) {
+				// Measure between starts. A fetch finishing across a second
+				// boundary must not make us skip the next dedicated tick.
+				last = latest.CreatedAt
+			}
+			if now-last < int64(scheduled.Interval().Seconds()) {
 				continue // not due yet
 			}
 		}
@@ -300,7 +339,9 @@ func runSystemTaskScheduler() {
 			logger.LogWarn(context.Background(), common.LogText("system task scheduler create failed: type=%s err=%v", scheduled.Type(), err))
 			continue
 		}
+		pending = true
 	}
+	return pending
 }
 
 // runWithLeaseHeartbeat renews the per-type lock on a background ticker while
